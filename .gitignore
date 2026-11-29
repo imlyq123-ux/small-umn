@@ -1,0 +1,5 @@
+# Raw Overpass API dump (not needed at runtime; campus_data.json is prebuilt)
+osm_raw.json
+__pycache__/
+*.pyc
+.DS_Store

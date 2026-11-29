@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Small UMN: an illustrated, live map of the University of Minnesota</title>
+<meta name="description" content="An illustrated, isometric map of the University of Minnesota Twin Cities campus you can drag and zoom through, with live Campus Connectors, METRO Green Line trains, Mississippi River boats, simulated traffic and the real sky.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400;1,500&family=Inter:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+<!-- Main 3D Illustrated Isometric Map Canvas -->
+<div id="map"></div>
+
+<!-- 2D Illustrated Overlay Canvas: Building Selection Wireframe, Multi-Block Inked Vehicles, Route Badges & Stop Dots -->
+<canvas id="overlay-canvas"></canvas>
+
+<!-- Atmospheric Sky & Weather Overlay Canvases (Small SF atmosphere.js style) -->
+<div id="sky-mult" class="sky-layer"></div>
+<div id="sky-glow" class="sky-layer"></div>
+<canvas id="weather-canvas" class="sky-layer"></canvas>
+
+<!-- Paper Landmark Pins Layer -->
+<div id="pins-layer"></div>
+
+<!-- Top Left Editorial Bar (Small SF dutilh.net style) -->
+<header class="bar" id="bar">
+  <span class="title">Small UMN</span>
+  <nav class="tools" aria-label="Map">
+    <button type="button" data-act="search" aria-expanded="false" title="Search (/)">Search</button>
+    <button type="button" data-act="places" aria-expanded="false">Places</button>
+    <button type="button" data-act="layers" aria-expanded="false">Layers</button>
+    <button type="button" data-act="sky" aria-expanded="false">Sky &amp; Time</button>
+    <button type="button" data-act="surprise" title="Fly to a random UMN landmark">Surprise</button>
+    <button type="button" data-act="share" title="Copy a link to this view">Share</button>
+    <button type="button" data-act="about" aria-expanded="false">About</button>
+  </nav>
+</header>
+
+<!-- Drop-down Pop-over under Top Bar -->
+<div class="drop" id="drop" hidden>
+  <!-- Search Panel -->
+  <div class="find" id="findbox" hidden>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/></svg>
+    <input id="q" type="search" placeholder="Find a building, hall, transit line or stop…" aria-label="Find a building, hall, transit line or stop" autocomplete="off">
+  </div>
+  <ul class="results" id="sr" hidden></ul>
+  <p class="note" id="sn" hidden></p>
+
+  <!-- Layers Panel -->
+  <section class="layers" id="layers-pane" aria-label="Layers" hidden>
+    <button type="button" data-layer="transit" aria-pressed="true"><span>Campus buses &amp; Green Line</span><small id="n-transit">15 live</small></button>
+    <button type="button" data-layer="boats" aria-pressed="true"><span>Boats on the Mississippi</span><small id="n-boats">4 live</small></button>
+    <button type="button" data-layer="cars" aria-pressed="true"><span>Street traffic &amp; robotaxis</span><small id="n-cars">simulated</small></button>
+    <button type="button" data-layer="people" aria-pressed="true"><span>Students on the malls</span><small>animated</small></button>
+    <button type="button" data-layer="labels" aria-pressed="true"><span>Landmark paper tags</span><small>22 places</small></button>
+    <button type="button" data-layer="stops" aria-pressed="true"><span>Transit stops &amp; stations</span><small>click for arrivals</small></button>
+  </section>
+
+  <!-- Sky & Time Panel -->
+  <section class="page" id="sky-pane" hidden>
+    <h3>Sun &amp; Time of Day</h3>
+    <div class="sky-slider-row">
+      <input type="range" id="time-slider" min="0" max="24" step="0.1" value="15.5">
+      <div class="sky-time-readout" id="time-readout">3:30 PM · Afternoon sun</div>
+    </div>
+    <div class="preset-links">
+      <button type="button" data-time="8.5">Morning (8:30a)</button>
+      <button type="button" data-time="13.5">High Day (1:30p)</button>
+      <button type="button" data-time="16.8">Golden Hour (4:45p)</button>
+      <button type="button" data-time="19.5">Blue Hour (7:30p)</button>
+      <button type="button" data-time="22.0">Night Lights (10:00p)</button>
+    </div>
+
+    <h3>Minnesota Weather</h3>
+    <div class="preset-links" id="weather-links">
+      <button type="button" data-wx="clear" class="active">Clear sky</button>
+      <button type="button" data-wx="snow">Snowfall</button>
+      <button type="button" data-wx="rain">Rain showers</button>
+      <button type="button" data-wx="fog">River fog</button>
+    </div>
+  </section>
+
+  <!-- Places / About Dynamic Content Panel -->
+  <section class="page" id="page-pane" hidden></section>
+</div>
+
+<!-- Selected Building / Vehicle / Stop Card (Small SF #card with 3D Turntable Canvas) -->
+<div id="card" hidden></div>
+
+<!-- Toast Callout for Share Link -->
+<div class="toast gone" id="toast">
+  <svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg>
+  <span id="toast-text">Link to this view copied</span>
+</div>
+
+<!-- Bottom Left Live Status Line (Small SF .status) -->
+<div class="status" id="status" aria-live="off">
+  <span id="when">Sunday afternoon, 3:30</span>
+  <span id="now">
+    <span class="g" id="status-wx">54° clear, light breeze off the river</span>
+    <span class="g"><span class="live-n" id="status-transit">15</span> buses &amp; trains</span>
+    <span class="g"><span class="live-n" id="status-boats">4</span> river boats</span>
+    <span class="g soft" id="status-cars">64 street vehicles</span>
+  </span>
+</div>
+
+<!-- Top Right Square Buttons & Compass (Small SF .sq) -->
+<div class="sq" id="sq">
+  <button type="button" data-act="theme" aria-label="Light or dark panel" title="Light or dark panel">
+    <svg viewBox="0 0 24 24" aria-hidden="true" class="i-sun"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.4M12 19.1v2.4M2.5 12h2.4M19.1 12h2.4M5.3 5.3l1.7 1.7M17 17l1.7 1.7M5.3 18.7 7 17M17 7l1.7-1.7"/></svg>
+    <svg viewBox="0 0 24 24" aria-hidden="true" class="i-moon"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg>
+  </button>
+  <button type="button" data-act="in" aria-label="Zoom in (+)" title="Zoom in (+)">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+  </button>
+  <button type="button" data-act="out" aria-label="Zoom out (−)" title="Zoom out (−)">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg>
+  </button>
+  <button type="button" data-act="rot" aria-label="Rotate view 90° (E)" title="Rotate camera 90° (Q / E)">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
+  </button>
+  <button type="button" data-act="full" aria-label="Full screen" title="Full screen">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg>
+  </button>
+  <button type="button" class="compass" data-act="north" aria-expanded="false" title="Which way is north? Click to reset or rotate">
+    <svg viewBox="0 0 44 44" aria-hidden="true">
+      <g class="needle" id="compass-needle" transform="rotate(-45 22 22)">
+        <path d="M22 6l5 16h-10z" class="n"/>
+        <path d="M22 38l-5-16h10z" class="s"/>
+      </g>
+      <text x="22" y="22" class="lbl">N</text>
+    </svg>
+  </button>
+</div>
+
+<!-- Bottom Right Interactive Minimap (Small SF minimap.js) -->
+<div class="minimap" id="minimap" title="Click or drag on the overview to move the view there">
+  <canvas id="minimap-canvas" width="392" height="304" style="width:196px;height:152px"></canvas>
+</div>
+
+<!-- Hover Tooltip (Small SF .tip) -->
+<div class="tip" id="tip" hidden></div>
+
+<!-- Map Attribution Credit -->
+<div class="credit">Small UMN · Architecture &amp; Roads © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> · Inspired by <a href="https://smallsf.com" target="_blank" rel="noopener">Small SF</a></div>
+
+<script type="module" src="./app.js"></script>
+</body>
+</html>
