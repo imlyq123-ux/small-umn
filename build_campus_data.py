@@ -575,6 +575,36 @@ def classify_building(tags, area, cx, cz):
         "isLandmark": is_landmark
     }
 
+def apply_osm_pitched_roof(info, footprint, holes, tags):
+    roof = tags.get("roof:shape")
+    if (roof not in ("gabled", "hipped", "pyramidal", "gambrel") or roof != info["roof"]
+            or info["isLandmark"] or info["minHeight"] or holes or len(footprint) != 4):
+        return
+
+    sides = [(bx - ax, bz - az) for (ax, az), (bx, bz) in zip(footprint, footprint[1:] + footprint[:1])]
+    lengths = [math.hypot(dx, dz) for dx, dz in sides]
+    if min(lengths) < 2:
+        return
+    for i, (dx, dz) in enumerate(sides):
+        j = (i + 1) % 4
+        nx, nz = sides[j]
+        if abs(dx * nx + dz * nz) > 0.22 * lengths[i] * lengths[j]:
+            return
+
+    width = min((lengths[0] + lengths[2]) / 2, (lengths[1] + lengths[3]) / 2)
+    rise = round(min(width * 0.28, 4.8), 1)
+    if "height" in tags:
+        # Explicit OSM height includes the roof. Retain at least 2 m for the walls.
+        info["bodyHeight"] = round(max(2, info["height"] - rise), 1)
+        if info["bodyHeight"] >= info["height"]:
+            del info["bodyHeight"]
+            return
+    else:
+        info["bodyHeight"] = info["height"]
+        info["height"] = round(info["height"] + rise, 1)
+    info["osmPitchedRoof"] = True
+
+
 # Collect buildings
 buildings_out = []
 used_way_ids = set()
@@ -603,6 +633,7 @@ for r in relations:
                 info["levels"] = 2
             holes = [clip_polygon_to_box(ir, MIN_X, MAX_X, MIN_Z, MAX_Z) for ir in inner_rings if len(ir) >= 3]
             holes = [h for h in holes if len(h) >= 3]
+            apply_osm_pitched_roof(info, clipped, holes, t)
             roof_center, roof_radius = find_interior_pole(clipped, holes)
             b_id = f"rel_{r['id']}" if idx_r == 0 else f"rel_{r['id']}_{idx_r}"
             buildings_out.append({
@@ -636,6 +667,7 @@ for wid, w in ways.items():
         if area < 12:
             continue
         info = classify_building(t, area, cx, cz)
+        apply_osm_pitched_roof(info, clipped, [], t)
         roof_center, roof_radius = find_interior_pole(clipped, [])
         buildings_out.append({
             "id": f"way_{wid}",
@@ -691,6 +723,95 @@ for i, b1 in enumerate(buildings_out):
 
 buildings_out = filtered_buildings
 print(f"After nested building deduplication: {len(buildings_out)} buildings")
+
+# Roof elevations in meters above local ground from the USGS 3DEP Central Mississippi
+# River work unit 4 point cloud. Roof polygons simplify the observed elevation breaks.
+lidar_building_overrides = {
+    "way_255808964": {  # Northrop
+        "height": 36.7,
+        "bodyHeight": 14.0,
+        "roofSections": [
+            {"height": 16.3, "footprint": [[-240, -226], [-212, -226], [-212, -219.5], [-240, -219.5]]},
+            {"height": 26.0, "ridge": 32.5, "ridgeAcross": True, "footprint": [
+                [-246.4, -219.5], [-205.5, -219.5], [-205.5, -206.6], [-246.4, -206.6],
+            ]},
+            {"height": 29.0, "ridge": 36.7, "footprint": [
+                [-248.5, -206.6], [-203.7, -206.6], [-203.7, -152.5], [-248.5, -152.5],
+            ]},
+            {"height": 24.5, "footprint": [[-257.7, -197], [-248.5, -197], [-248.5, -161.6], [-257.7, -161.6]]},
+            {"height": 24.0, "footprint": [[-203.7, -197], [-194, -197], [-194, -161.7], [-203.7, -161.7]]},
+            {"height": 21.2, "footprint": [[-243.4, -152.5], [-208.2, -152.5], [-208.2, -146.6], [-243.4, -146.6]]},
+        ],
+    },
+    "way_23014165": {  # Walter Library
+        "height": 27.8,
+        "bodyHeight": 16.0,
+        "roofSections": [
+            {"height": 19.0, "footprint": [[-330.2, -72], [-322.5, -72], [-322.5, -33.4], [-330.1, -33.4]]},
+            {"height": 22.6, "footprint": [[-322.2, -81.5], [-270.5, -82], [-270.2, -24.2], [-321.5, -24.2]],
+             "holes": [[[-300.5, -67.5], [-285.4, -67.5], [-285.4, -37.9], [-300.5, -37.9]]]},
+            {"height": 18.7, "footprint": [[-299.2, -62.8], [-293.7, -62.8], [-293.7, -44.1], [-299.2, -44.1]]},
+            {"height": 27.8, "base": 22.6, "footprint": [
+                [-308.7, -62.3], [-300.8, -62.3], [-300.8, -43.9], [-308.7, -43.9],
+            ]},
+        ],
+    },
+    "way_30056874": {  # Coffman Memorial Union
+        "height": 30.9,
+        "bodyHeight": 5.8,
+        "roofSections": [
+            {"height": 8.8, "footprint": [[-197, 220.5], [-178.7, 220.5], [-178.5, 242.7], [-197, 242.7]]},
+            {"height": 13.7, "footprint": [[-266.7, 200.4], [-182.7, 200.4], [-182.7, 215.4], [-266.7, 215.4]]},
+            {"height": 13.1, "footprint": [[-241.4, 189.8], [-206.1, 189.8], [-206.1, 199.7], [-241.4, 199.7]]},
+            {"height": 17.3, "footprint": [
+                [-251.5, 192.6], [-197, 192.7], [-197, 242.6], [-208.7, 242.6],
+                [-208.7, 222.7], [-240, 222.7], [-240, 242.6], [-253.8, 242.6],
+                [-253.8, 202.1], [-251.5, 202.1],
+            ]},
+            {"height": 20.9, "base": 17.3, "footprint": [[-249, 199.3], [-200.6, 199.3], [-200.6, 219.2], [-249, 219.2]]},
+            {"height": 24.8, "base": 20.9, "footprint": [[-247.3, 201.2], [-202.1, 201.2], [-202.1, 215.5], [-247.3, 215.5]]},
+            {"height": 30.9, "base": 24.8, "footprint": [[-246.6, 204.5], [-237.1, 204.5], [-237.1, 211], [-246.6, 211]]},
+            {"height": 30.9, "base": 24.8, "footprint": [[-212.7, 204.1], [-202.7, 204.1], [-202.7, 210], [-212.7, 210]]},
+        ],
+    },
+    "way_29120161": {  # Ford Hall
+        "height": 20.6,
+        "bodyHeight": 16.4,
+        "roofSections": [
+            {"height": 20.6, "footprint": [[-180, 93.5], [-162, 93.5], [-162, 101], [-180, 101]]},
+            {"height": 20.6, "footprint": [[-143, 92.5], [-127, 92.5], [-127, 100], [-143, 100]]},
+        ],
+    },
+    "way_174392151": {  # Vincent Hall
+        "height": 24.1,
+        "bodyHeight": 15.8,
+        "roofSections": [
+            {"height": 24.1, "footprint": [
+                [-177, 8], [-164.8, 8], [-164.8, 6.3], [-146.6, 6.3],
+                [-146.6, 15.8], [-166.5, 15.8], [-166.5, 48.5],
+                [-164.4, 48.5], [-164.4, 47.5], [-146.6, 47.5], [-146.6, 57.5],
+                [-164.4, 57.5], [-164.4, 56.9], [-166.5, 56.9], [-166.5, 58], [-176.5, 58],
+            ]},
+        ],
+    },
+    "way_24039199": {  # Smith Hall
+        "height": 22.8,
+        "bodyHeight": 7.6,
+        "roofSections": [
+            {"height": 22.8, "footprint": [
+                [-320.6, 3.5], [-267.2, 3.4], [-266.9, 62.4], [-320.6, 62.6],
+            ], "holes": [[
+                [-306.8, 21.3], [-300, 21.3], [-300, 17.8], [-290.5, 17.8],
+                [-290.5, 21.3], [-284.8, 21.3], [-284.8, 43.5], [-290.5, 43.5],
+                [-290.5, 47.5], [-299.8, 47.5], [-299.8, 43.5], [-306.8, 43.5],
+            ]]},
+        ],
+    },
+    "way_35091113": {"height": 29.0, "bodyHeight": 8.0},  # Weisman Art Museum
+}
+for b in buildings_out:
+    if b["id"] in lidar_building_overrides:
+        b.update(lidar_building_overrides[b["id"]])
 
 # Spatial index of ground-level buildings (minHeight == 0) to prevent roads/service/paths from colliding with buildings
 CELL_SZ = 50.0
@@ -832,6 +953,27 @@ print(f"Green spaces & pitches: {len(greens_out)}")
 roads_out = []
 rail_out = []
 bridges_out = []
+traffic_corridors = {
+    "Southeast University Avenue": "university",
+    "4th Street Southeast": "fourth",
+    "Southeast 10th Avenue": "tenth",
+    "Cedar Avenue South": "cedar",
+    "19th Avenue South": "nineteenth",
+    "East River Parkway": "river",
+    "Southeast 15th Avenue": "fifteenth",
+    "Southeast Oak Street": "oak",
+}
+traffic_roads = []
+bus_roads = []
+
+def tags_restrict_traffic(tags, keys=("motorcar", "motor_vehicle", "vehicle", "access")):
+    for key in keys:
+        if key in tags:
+            return tags[key] in ("no", "private", "destination", "customers", "delivery", "permit")
+    return False
+
+def road_direction(tag):
+    return {"yes": 1, "1": 1, "true": 1, "-1": -1}.get(tag, 0)
 
 for wid, w in ways.items():
     t = w.get("tags", {})
@@ -897,13 +1039,34 @@ for wid, w in ways.items():
                 if category in ("service", "path") and min_clear < 1.1 and wid not in (157974653, 174391906, 174392423, 159934679):
                     continue
 
-            roads_out.append({
+            road = {
                 "name": name,
                 "category": category,
                 "bridge": is_bridge,
                 "maxHalfWidth": round(max(1.2, min(default_max_half, min_clear - 0.35)), 2),
                 "points": s_pts
-            })
+            }
+            roads_out.append(road)
+            oneway_tag = t.get("oneway", "yes" if t.get("junction") == "roundabout" else "")
+            one_way = road_direction(oneway_tag)
+            lane_tag = t.get("lanes", "")
+            lanes = int(lane_tag) if lane_tag.isdecimal() and int(lane_tag) > 0 else (
+                1 if category == "service" or (one_way and category == "street") else
+                4 if category == "major" else 2)
+            if category != "path" and not tags_restrict_traffic(
+                    t, ("bus", "psv", "motor_vehicle", "vehicle", "access")):
+                bus_direction = road_direction(t.get("oneway:bus", t.get("oneway:psv", oneway_tag)))
+                bus_roads.append((road, bus_direction, lanes))
+            if category in ("major", "street") and (name in traffic_corridors or name == "Southeast Washington Avenue"):
+                if tags_restrict_traffic(t):
+                    continue
+                road["lanes"] = lanes if lane_tag.isdecimal() and int(lane_tag) > 0 else (4 if category == "major" else 2)
+                if one_way:
+                    road["oneway"] = one_way
+                elif t.get("lanes:forward", "").isdigit():
+                    road["forwardLanes"] = int(t["lanes:forward"])
+                if name in traffic_corridors:
+                    traffic_roads.append(road)
 
 # Trees from OSM (filtered so no tree ever spawns inside a building)
 trees_out = []
@@ -915,10 +1078,6 @@ for e in elements:
                 trees_out.append([x, z])
 
 print(f"OSM explicit tree nodes: {len(trees_out)}")
-
-# Remove temp _bbox key from buildings_out before serializing
-for b in buildings_out:
-    b.pop("_bbox", None)
 
 import heapq
 from collections import defaultdict
@@ -947,33 +1106,71 @@ def stitch_polylines(segs):
 
 rail_lines = stitch_polylines(rail_out)
 
-# Build road graph for transit & traffic routes
-graph = defaultdict(list)
-nodes_set = set()
-for r in roads_out:
-    if r["category"] in ("major", "street", "service"):
-        pts = r["points"]
-        for i in range(len(pts) - 1):
-            u = (pts[i][0], pts[i][1])
-            v = (pts[i+1][0], pts[i+1][1])
-            dist = math.hypot(v[0] - u[0], v[1] - u[1])
-            if dist > 0:
-                weight = dist * (1.0 if r["category"] == "major" else 1.15 if r["category"] == "street" else 2.6)
-                graph[u].append((v, weight))
-                graph[v].append((u, weight))
-                nodes_set.add(u)
-                nodes_set.add(v)
+def road_lane_offset(road, lanes, oneway, half_vehicle):
+    max_width = 16.0 if road["bridge"] else 2 * road["maxHalfWidth"]
+    category = road["category"]
+    if category == "major":
+        width = min(12.2, min(14.6, max_width) * 0.85)
+    elif category == "street":
+        width = min(8.2, min(9.8, max_width) * 0.84)
+    else:
+        width = min(4.4, max_width)
+    lanes = max(lanes, 1 if oneway else 2)
+    return max(0, width / 2 - max(width / (2 * lanes), half_vehicle))
+
+
+def lane_polyline(path, offsets):
+    normals = []
+    for a, b, offset in zip(path, path[1:], offsets):
+        scale = offset / math.dist(a, b)
+        normals.append((-(b[1] - a[1]) * scale, (b[0] - a[0]) * scale))
+    points = []
+    for i, (x, z) in enumerate(path):
+        incoming = normals[max(0, i - 1)]
+        outgoing = normals[min(i, len(normals) - 1)]
+        points.append([round(x + (incoming[0] + outgoing[0]) / 2, 2),
+                       round(z + (incoming[1] + outgoing[1]) / 2, 2)])
+    return points
+
+
+# Route buses along OSM ways in their allowed direction, including bus-only streets.
+graph = defaultdict(dict)
+for road, direction, lanes in bus_roads:
+    pts = list(map(tuple, road["points"]))
+    offset = road_lane_offset(road, lanes, direction, 1.4)
+    factor = {"major": 1.0, "street": 1.15, "service": 2.6}[road["category"]]
+    for u, v in zip(pts, pts[1:]):
+        dist = math.dist(u, v)
+        if not dist:
+            continue
+        if direction != -1:
+            graph[u][v] = (dist * factor, offset)
+        if direction != 1:
+            graph[v][u] = (dist * factor, offset)
+
+reverse_graph = defaultdict(list)
+for u, edges in graph.items():
+    for v in edges:
+        reverse_graph[v].append(u)
+
+
+def reachable_nodes(edges, start):
+    reached = {start}
+    pending = [start]
+    while pending:
+        for node in edges.get(pending.pop(), ()):
+            if node not in reached:
+                reached.add(node)
+                pending.append(node)
+    return reached
+
+
+# Snap both trips to the connected network around Washington Avenue Bridge.
+bridge_node = min(graph, key=lambda node: math.dist(node, (-785, 250)))
+nodes_set = reachable_nodes(graph, bridge_node) & reachable_nodes(reverse_graph, bridge_node)
 
 def nearest_node(target):
-    tx, tz = target
-    best = None
-    best_d = 1e9
-    for (nx, nz) in nodes_set:
-        dist = math.hypot(nx - tx, nz - tz)
-        if dist < best_d:
-            best_d = dist
-            best = (nx, nz)
-    return best
+    return min(nodes_set, key=lambda node: (math.dist(node, target), node))
 
 def shortest_path(start_pt, end_pt):
     s = nearest_node(start_pt)
@@ -987,20 +1184,20 @@ def shortest_path(start_pt, end_pt):
             break
         if d_curr > dist.get(u, 1e18):
             continue
-        for v, w in graph[u]:
+        for v, (w, _) in graph.get(u, {}).items():
             nd = d_curr + w
             if nd < dist.get(v, 1e18):
                 dist[v] = nd
                 prev[v] = u
                 heapq.heappush(pq, (nd, v))
     if t not in prev and s != t:
-        return [list(s), list(t)]
+        raise ValueError(f"No bus route from {start_pt} to {end_pt}")
     path = []
     curr = t
     while curr != s:
-        path.append(list(curr))
+        path.append(curr)
         curr = prev[curr]
-    path.append(list(s))
+    path.append(s)
     path.reverse()
     return path
 
@@ -1012,7 +1209,84 @@ def build_route(waypoints):
             full.extend(seg[1:])
         else:
             full.extend(seg)
-    return full
+    offsets = [graph[a][b][1] for a, b in zip(full, full[1:])]
+    return lane_polyline(full, offsets)
+
+
+def build_traffic_routes():
+    routes = []
+    for name, corridor in traffic_corridors.items():
+        outgoing = defaultdict(dict)
+        adjacent = defaultdict(set)
+        for road in traffic_roads:
+            if road["name"] != name:
+                continue
+            oneway = road.get("oneway", 0)
+            edge_offset = road_lane_offset(road, road["lanes"], oneway, 1.10)
+            for a, b in zip(road["points"], road["points"][1:]):
+                a, b = tuple(a), tuple(b)
+                length = math.dist(a, b)
+                if not length:
+                    continue
+                for direction, start, end in ((1, a, b), (-1, b, a)):
+                    if oneway and direction != oneway:
+                        continue
+                    if road["bridge"]:
+                        dx = -(end[1] - start[1]) * edge_offset / length
+                        dz = (end[0] - start[0]) * edge_offset / length
+                        lane_start, lane_end = (start[0] + dx, start[1] + dz), (end[0] + dx, end[1] + dz)
+                        # The renderer uses flat bridge decks. Skip lanes that intersect a ground building.
+                        if seg_clearance_to_buildings(lane_start, lane_end, 1.2) < 1.1:
+                            continue
+                    adjacent[start].add(end)
+                    adjacent[end].add(start)
+                    outgoing[start][end] = (length, edge_offset)
+
+        incoming = {b for links in outgoing.values() for b in links}
+        starts = sorted(a for a, links in adjacent.items() if len(links) == 1 or a not in incoming)
+        candidates = []
+        for start in starts:
+            queue = [(0, start)]
+            distances = {start: 0}
+            previous = {}
+            while queue:
+                dist, a = heapq.heappop(queue)
+                if dist > distances[a]:
+                    continue
+                for b, (length, _) in outgoing.get(a, {}).items():
+                    if a in previous:
+                        p = previous[a]
+                        alignment = (a[0] - p[0]) * (b[0] - a[0]) + (a[1] - p[1]) * (b[1] - a[1])
+                        if alignment < -0.5 * math.dist(p, a) * length:
+                            continue
+                    next_dist = dist + length
+                    if next_dist < distances.get(b, math.inf):
+                        distances[b] = next_dist
+                        previous[b] = a
+                        heapq.heappush(queue, (next_dist, b))
+            end = max(distances, key=distances.get)
+            if distances[end] < 75:
+                continue
+            path = [end]
+            while path[-1] != start:
+                path.append(previous[path[-1]])
+            candidates.append((distances[end], path[::-1]))
+
+        used_edges = set()
+        for length, path in sorted(candidates, reverse=True):
+            edges = list(zip(path, path[1:]))
+            if any(edge in used_edges for edge in edges):
+                continue
+            used_edges.update(edges)
+            points = lane_polyline(path, [outgoing[a][b][1] for a, b in edges])
+            routes.append({
+                "id": f"traffic_{corridor}_{len(routes)}",
+                "name": name,
+                "type": "traffic",
+                "cars": max(1, round(length / 330)),
+                "points": points,
+            })
+    return routes
 
 transit_routes = [
     {
@@ -1031,71 +1305,38 @@ transit_routes = [
         "accent": "#facc15",
         "points": rail_lines[0] if len(rail_lines) > 0 else []
     },
-    {
-        "id": "bus_121",
-        "name": "Route 121 Campus Connector",
-        "type": "campus_bus",
-        "color": "#7a0019",
-        "accent": "#ffcc33",
-        "points": build_route([
-            [-1080, 350], [-850, 260], [-380, 145], [-180, 130],
-            [120, 125], [400, 110], [460, -80], [802.9, -123.1], [974.9, -29.3], [1400, 200]
-        ])
-    },
-    {
-        "id": "bus_122",
-        "name": "Route 122 University Ave Circulator",
-        "type": "campus_bus",
-        "color": "#8b0023",
-        "accent": "#ffcc33",
-        "points": build_route([
-            [-880, 440], [-850, 260], [-380, 145], [-250, -80],
-            [-120, -320], [280, -120], [520, 10], [250, -280],
-            [-220, -490], [-400, -380]
-        ])
-    },
-    {
-        "id": "bus_123",
-        "name": "Route 123 4th St & Superblock Circulator",
-        "type": "campus_bus",
-        "color": "#9e0b22",
-        "accent": "#ffcc33",
-        "points": build_route([
-            [-450, -520], [-180, -480], [320, -200], [680, -90],
-            [400, 110], [220, 270], [-40, 270], [-180, 130]
-        ])
-    },
-    {
-        "id": "traffic_uni_ave",
-        "name": "University Ave SE Corridor",
-        "type": "traffic",
-        "points": build_route([[-450, -420], [-120, -320], [350, -90], [950, 180]])
-    },
-    {
-        "id": "traffic_4th_st",
-        "name": "4th Street SE & 10th Ave Bridge",
-        "type": "traffic",
-        "points": build_route([[850, 80], [320, -200], [-180, -480], [-480, -540], [-880, -220]])
-    },
-    {
-        "id": "traffic_cedar_wb",
-        "name": "West Bank Cedar & 19th Ave",
-        "type": "traffic",
-        "points": build_route([[-1050, 850], [-1020, 350], [-850, 260], [-860, -100]])
-    },
-    {
-        "id": "traffic_river_pkwy",
-        "name": "East River Parkway",
-        "type": "traffic",
-        "points": build_route([[-450, -120], [-380, 145], [-240, 290], [50, 480], [180, 880]])
-    },
-    {
-        "id": "traffic_oak_15th",
-        "name": "Oak St & 15th Ave SE",
-        "type": "traffic",
-        "points": build_route([[-150, -680], [-120, -320], [-160, 110], [220, 270], [400, 110], [460, -280]])
-    }
 ]
+
+# Use direction-specific waypoints where Washington Avenue has separate carriageways.
+connector_east = [[460, -80], [802.9, -123.1], [974.9, -29.3], [1400, 200]]
+superblock = [[-450, -520], [-180, -480], [320, -200], [680, -90], [400, 110], [220, 270], [-40, 270]]
+bus_routes = [
+    ("121", "Campus Connector", "#7a0019",
+     [[-1080, 350], [-106.5, 134.8], [164.8, 132.9], [410.5, 132.4]] + connector_east,
+     ([[-1080, 350], [-106.5, 117.2], [164.2, 115.7], [410.2, 118.8]] + connector_east)[::-1]),
+    ("122", "University Ave Circulator", "#8b0023", [
+        [-880, 440], [-250, -80], [-120, -320], [280, -120],
+        [520, 10], [250, -280], [-220, -490], [-400, -380],
+    ], None),
+    ("123", "4th St & Superblock Circulator", "#9e0b22",
+     superblock + [[-106.5, 117.2]], [[-106.5, 134.8]] + superblock[::-1]),
+]
+for number, name, color, waypoints, return_waypoints in bus_routes:
+    transit_routes.append({
+        "id": f"bus_{number}",
+        "name": f"Route {number} {name}",
+        "type": "campus_bus",
+        "color": color,
+        "accent": "#ffcc33",
+        "points": build_route(waypoints),
+        "returnPoints": build_route(return_waypoints or waypoints[::-1]),
+    })
+
+transit_routes.extend(build_traffic_routes())
+
+# Remove temporary spatial bounds before serializing.
+for b in buildings_out:
+    b.pop("_bbox", None)
 
 output_data = {
     "meta": {

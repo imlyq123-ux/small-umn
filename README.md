@@ -31,3 +31,7 @@ Then open [http://localhost:3000](http://localhost:3000) in your browser.
 ## Credits
 
 Map data © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors. Inspired by [Small SF](https://smallsf.com/) and [Isometric SF](https://isometricsf.com/).
+
+The roof heights for Northrop, Walter Library, Coffman Memorial Union, Ford Hall, Smith Hall, Vincent Hall, and the Weisman Art Museum were estimated from the public-domain USGS 3DEP 2022 Central Mississippi River work unit 4 point cloud. Roof elevations are relative to nearby ground, and the roof outlines simplify breaks visible in the point cloud. [Point cloud](https://s3-us-west-2.amazonaws.com/usgs-lidar-public/MN_CentralMissRiver_4_B22/ept.json) · [Project metadata](https://www.fisheries.noaa.gov/inport/item/73145) · [3DEP reuse terms](https://catalog.data.gov/dataset/lidar-point-cloud-usgs-national-map-3dep-downloadable-data-collection)
+
+Weisman’s steel façade and canopy and Coffman’s Fountain Terrace use architectural references. Ordinary buildings with near-rectangular footprints use OpenStreetMap’s gabled, hipped, pyramidal, and gambrel roof tags with estimated pitches. [Weisman architecture](https://wam.umn.edu/about) · [Coffman terrace](https://med.umn.edu/nsc/events/annual-symposium) · [OSM roof tags](https://wiki.openstreetmap.org/wiki/Simple_3D_Buildings)

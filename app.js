@@ -44,6 +44,9 @@ let ambientLight, hemiLight, sunLight;
 let groundMat, waterMat, parkMat, pitchMat;
 let buildingMeshes = [];
 let buildingById = new Map();
+const buildingOccluders = [];
+const carMeshes = [];
+let highlightedTrafficRoute;
 let styleMaterials = {};
 let windowTextures = {};
 let streetLightsGroup;
@@ -614,7 +617,7 @@ async function initApp() {
 // 3. WARM ILLUSTRATED GROUND, MISSISSIPPI RIVER GORGE & PARKS
 // ============================================================================
 
-function polygonToShape(pts) {
+function polygonToShape(pts, holes = []) {
   if (!pts || pts.length < 3) return null;
   const shape = new THREE.Shape();
   // Ensure counter-clockwise winding in 2D shape coordinates (x, -z)
@@ -630,6 +633,10 @@ function polygonToShape(pts) {
     shape.lineTo(ordered[i][0], -ordered[i][1]);
   }
   shape.closePath();
+  for (const ring of holes) {
+    const hole = polygonToShape(ring);
+    if (hole) shape.holes.push(hole);
+  }
   return shape;
 }
 
@@ -883,7 +890,7 @@ function buildRibbonGeometry(points, width, yOffset) {
   return geo;
 }
 
-function createAsphaltRoadTexture(isMajor = true) {
+function createAsphaltRoadTexture(isMajor = true, lanes = 0, forwardLanes = 0) {
   const c = document.createElement('canvas');
   c.width = 256;
   c.height = 256;
@@ -916,7 +923,19 @@ function createAsphaltRoadTexture(isMajor = true) {
   ctx.fillRect(46, 0, 38, 256);
   ctx.fillRect(172, 0, 38, 256);
 
-  if (isMajor) {
+  if (lanes) {
+    for (let i = 1; i < lanes; i++) {
+      const x = 256 * i / lanes;
+      if (i === forwardLanes) {
+        ctx.fillStyle = '#f5b800';
+        ctx.fillRect(x - 5, 0, 2.5, 256);
+        ctx.fillRect(x + 2.5, 0, 2.5, 256);
+      } else {
+        ctx.fillStyle = '#d0d4d9';
+        for (let y = 16; y < 256; y += 64) ctx.fillRect(x - 1.5, y, 3, 28);
+      }
+    }
+  } else if (isMajor) {
     // Double yellow center line
     ctx.fillStyle = '#f5b800';
     ctx.fillRect(121, 0, 4.5, 256);
@@ -998,6 +1017,19 @@ function buildDetailedRoadsAndBridges(data) {
     polygonOffset: true,
     polygonOffsetFactor: -2
   });
+  const markedRoadMats = new Map();
+  function asphaltMaterial(road) {
+    const major = road.category === 'major';
+    if (!road.lanes) return major ? majorAsphaltMat : streetAsphaltMat;
+    const forward = road.oneway ? 0 : road.forwardLanes ?? Math.max(1, Math.floor(road.lanes / 2));
+    const key = `${major}:${road.lanes}:${forward}`;
+    if (!markedRoadMats.has(key)) {
+      const mat = (major ? majorAsphaltMat : streetAsphaltMat).clone();
+      mat.map = createAsphaltRoadTexture(major, road.lanes, forward);
+      markedRoadMats.set(key, mat);
+    }
+    return markedRoadMats.get(key);
+  }
   const serviceAsphaltMat = new THREE.MeshLambertMaterial({
     color: 0x36393e,
     side: THREE.DoubleSide
@@ -1057,7 +1089,7 @@ function buildDetailedRoadsAndBridges(data) {
       // 2. Deep charcoal-slate textured asphalt car road
       const roadGeo = buildRibbonGeometry(r.points, roadWidth, 0.37);
       if (roadGeo) {
-        const roadMesh = new THREE.Mesh(roadGeo, majorAsphaltMat);
+        const roadMesh = new THREE.Mesh(roadGeo, asphaltMaterial(r));
         roadMesh.receiveShadow = true;
         group.add(roadMesh);
       }
@@ -1110,7 +1142,7 @@ function buildDetailedRoadsAndBridges(data) {
       // 2. Dark textured asphalt car street
       const roadGeo = buildRibbonGeometry(r.points, roadWidth, 0.35);
       if (roadGeo) {
-        const roadMesh = new THREE.Mesh(roadGeo, streetAsphaltMat);
+        const roadMesh = new THREE.Mesh(roadGeo, asphaltMaterial(r));
         roadMesh.receiveShadow = true;
         group.add(roadMesh);
       }
@@ -1329,39 +1361,24 @@ function buildIllustratedBuildings(data) {
     roughness: 0.3,
     metalness: 0.4
   });
+  const weismanPodiumMaterials = [
+    new THREE.MeshStandardMaterial({ color: 0x777e82, roughness: 0.87 }),
+    new THREE.MeshStandardMaterial({ color: 0xa09889, roughness: 0.92 })
+  ];
 
   let bIdx = 0;
   for (const b of data.buildings) {
     bIdx++;
-    const shape = polygonToShape(b.footprint);
+    const shape = polygonToShape(b.footprint, b.holes);
     if (!shape) continue;
 
-    if (b.holes && b.holes.length > 0) {
-      for (const hPts of b.holes) {
-        if (!hPts || hPts.length < 3) continue;
-        // Ensure clockwise winding for holes in 2D shape coordinates (x, -z)
-        let hArea2 = 0;
-        for (let i = 0, n = hPts.length; i < n; i++) {
-          const x0 = hPts[i][0], y0 = -hPts[i][1];
-          const x1 = hPts[(i + 1) % n][0], y1 = -hPts[(i + 1) % n][1];
-          hArea2 += x0 * y1 - x1 * y0;
-        }
-        const orderedHole = hArea2 > 0 ? hPts.slice().reverse() : hPts;
-        const holePath = new THREE.Path();
-        holePath.moveTo(orderedHole[0][0], -orderedHole[0][1]);
-        for (let i = 1; i < orderedHole.length; i++) {
-          holePath.lineTo(orderedHole[i][0], -orderedHole[i][1]);
-        }
-        holePath.closePath();
-        shape.holes.push(holePath);
-      }
-    }
-
     const minH = b.minHeight || 0;
-    const extrudeDepth = Math.max(2.0, b.height - minH);
+    const isWeisman = b.name === 'Weisman Art Museum';
+    const bodyHeight = b.bodyHeight ?? (isWeisman ? 8 : b.height);
+    const extrudeDepth = Math.max(2.0, bodyHeight - minH);
     const extrudeSettings = {
       depth: extrudeDepth,
-      bevelEnabled: true,
+      bevelEnabled: !isWeisman && b.bodyHeight === undefined,
       bevelThickness: b.isLandmark ? 0.45 : 0.2,
       bevelSize: b.isLandmark ? 0.25 : 0.12,
       bevelSegments: 1
@@ -1373,7 +1390,8 @@ function buildIllustratedBuildings(data) {
       geo.translate(0, minH, 0);
     }
 
-    const mats = styleMaterials[b.style] || styleMaterials.campus_brick;
+    const mats = isWeisman ? weismanPodiumMaterials :
+      styleMaterials[b.style] || styleMaterials.campus_brick;
     const mesh = new THREE.Mesh(geo, mats);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
@@ -1392,7 +1410,23 @@ function buildIllustratedBuildings(data) {
     group.add(edgeLines);
 
     // Add rooftop architectural superstructure (penthouses, HVAC units, skylights, or pitched/gabled crowns)
-    addRooftopArchitecture(b, bIdx, group, inkEdgeMat, parapetMat, hvacMat, skylightMat);
+    if (b.osmPitchedRoof) {
+      addPitchedRoof(b, group, b.footprint, bodyHeight, b.height, b.roof, mats, inkEdgeMat);
+    } else if (b.roofSections) {
+      for (const { footprint, holes, height, base = bodyHeight, ridge, ridgeAcross } of b.roofSections) {
+        const shape = polygonToShape(footprint, holes);
+        const section = new THREE.ExtrudeGeometry(shape, {
+          depth: height - base, bevelEnabled: false
+        });
+        section.rotateX(-Math.PI / 2).translate(0, base, 0);
+        addBuildingDetail(b, group, section, mats, inkEdgeMat);
+        if (ridge) {
+          addPitchedRoof(b, group, footprint, height, ridge, 'gabled', mats, inkEdgeMat, ridgeAcross);
+        }
+      }
+    } else {
+      addRooftopArchitecture(b, bIdx, group, inkEdgeMat, parapetMat, hvacMat, skylightMat);
+    }
 
     if (b.isLandmark) {
       addLandmarkSculpturalDetail(b, group, inkEdgeMat);
@@ -1400,6 +1434,9 @@ function buildIllustratedBuildings(data) {
     }
   }
 
+  group.traverse(object => {
+    if (object.isMesh) buildingOccluders.push(object);
+  });
   scene.add(group);
 }
 
@@ -1458,34 +1495,192 @@ function addRooftopArchitecture(b, seedIdx, parent, inkMat, parapetMat, hvacMat,
   }
 }
 
+function addBuildingDetail(building, parent, geometry, material, inkMat) {
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  mesh.userData = { type: 'building', building };
+  parent.add(mesh);
+  parent.add(createEdgeLines(geometry, mesh.position, inkMat));
+  buildingMeshes.push(mesh);
+}
+
+function addPitchedRoof(b, parent, footprint, eave, peak, roof, mats, inkMat, across = false) {
+  const corners = footprint.slice();
+  const cross = corners.reduce((sum, [x, z], i) => {
+    const [nextX, nextZ] = corners[(i + 1) % 4];
+    return sum + x * nextZ - nextX * z;
+  }, 0);
+  if (cross < 0) corners.reverse();
+  const length = i => Math.hypot(corners[i][0] - corners[(i + 1) % 4][0], corners[i][1] - corners[(i + 1) % 4][1]);
+  const firstEdgeIsShorter = length(0) + length(2) < length(1) + length(3);
+  if (firstEdgeIsShorter !== across) corners.push(corners.shift());
+
+  const mix = (a, c, t) => a.map((value, axis) => THREE.MathUtils.lerp(value, c[axis], t));
+  const start = mix(corners[0], corners[3], 0.5);
+  const end = mix(corners[1], corners[2], 0.5);
+  const inset = roof === 'hipped' ? Math.min(0.5, (length(1) + length(3)) / (2 * (length(0) + length(2)))) : 0;
+  const [sx, sz] = mix(start, end, roof === 'pyramidal' ? 0.5 : inset);
+  const [ex, ez] = mix(end, start, roof === 'pyramidal' ? 0.5 : inset);
+  const left = [sx, peak, sz];
+  const right = roof === 'pyramidal' || inset === 0.5 ? left : [ex, peak, ez];
+  const ridge = [left, right, right, left];
+  const eaves = corners.map(([x, z]) => [x, eave, z]);
+  const rows = [eaves];
+  if (roof === 'gambrel') {
+    rows.push(eaves.map((point, i) => {
+      const [x, , z] = mix(point, ridge[i], 0.35);
+      return [x, THREE.MathUtils.lerp(eave, peak, 0.65), z];
+    }));
+  }
+  rows.push(ridge);
+
+  const geometry = new THREE.BufferGeometry();
+  const vertices = [], uvs = [];
+  for (let i = 0; i < 4; i++) {
+    const next = (i + 1) % 4;
+    const startVertex = vertices.length / 3;
+    const endWall = (roof === 'gabled' || roof === 'gambrel') && i % 2 === 1;
+    const horizontal = Math.abs(eaves[i][0] - eaves[next][0]) >= Math.abs(eaves[i][2] - eaves[next][2]);
+    for (let r = 1; r < rows.length; r++) {
+      const low = rows[r - 1], high = rows[r];
+      const points = high[i] === high[next]
+        ? [low[i], high[i], low[next]]
+        : [low[i], high[i], high[next], low[i], high[next], low[next]];
+      for (const [x, y, z] of points) {
+        vertices.push(x, y, z);
+        uvs.push(horizontal ? x : -z, 1 - y);
+      }
+    }
+    geometry.addGroup(startVertex, vertices.length / 3 - startVertex, endWall ? 1 : 0);
+  }
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geometry.computeVertexNormals();
+  addBuildingDetail(b, parent, geometry, mats, inkMat);
+}
+
+function buildWeisman(b, parent, inkMat) {
+  const brick = new THREE.MeshStandardMaterial({ color: 0x9d4f3c, roughness: 0.91 });
+  const roof = new THREE.MeshStandardMaterial({ color: 0x555e64, roughness: 0.84 });
+  const steel = new THREE.MeshStandardMaterial({
+    vertexColors: true, roughness: 0.42, metalness: 0.28, side: THREE.DoubleSide
+  });
+  const panelInk = new THREE.LineBasicMaterial({ color: 0x364957, transparent: true, opacity: 0.24 });
+  const palette = [0xc9d6dc, 0xb3c7d1, 0xc6c9c4, 0x9cb3bf].map(color => new THREE.Color(color));
+  const glass = new THREE.Color(0x2c4658);
+
+  const galleries = [
+    [18, [[-379, 168], [-371, 167], [-372, 173], [-364, 173], [-365, 165], [-354, 163],
+      [-341, 165], [-342, 172], [-332.5, 172], [-332, 182], [-322, 182], [-322, 192],
+      [-326, 192], [-315.5, 199], [-321, 206], [-325, 203], [-323, 210], [-330, 214],
+      [-332, 210.5], [-339.8, 216.6], [-346, 209], [-341, 204], [-378, 205]]],
+    [21.8, [[-381, 180], [-351, 180], [-351, 193], [-381, 193]]]
+  ];
+  for (const [height, footprint] of galleries) {
+    const base = b.bodyHeight ?? 8;
+    const geometry = new THREE.ExtrudeGeometry(polygonToShape(footprint), {
+      depth: height - base, bevelEnabled: false
+    }).rotateX(-Math.PI / 2).translate(0, base, 0);
+    addBuildingDetail(b, parent, geometry, [roof, brick], inkMat);
+  }
+
+  // Each river-facing bay follows horizontal cross sections from the podium to the roof.
+  // Cross sections are height, west face, north edge, south edge and outward bow in meters.
+  const bays = [
+    { back: -375, profile: [[8, -389, 176, 187, 1], [14, -391, 175, 187, 2],
+      [21, -389, 173.5, 185, 2], [23.5, -388, 174, 184, 1]], windows: [[1, 1]] },
+    { back: -376, profile: [[7.9, -394, 183, 192, 0], [13, -396, 184, 193, 2],
+      [17.5, -394, 184, 193, 2.3], [18.5, -393, 183.5, 193, 1]], windows: [[1, 1], [1, 2]] },
+    { back: -372, profile: [[7.9, -393, 188, 198, 1], [14, -390, 190, 200, 1],
+      [20, -390, 189, 199, 1.5], [26, -394, 188, 198, 1.8],
+      [Math.max(27, b.height), -392, 189, 195, 0.7]], windows: [[2, 2]] },
+    { back: -374, profile: [[8, -392, 195, 204, 0], [14, -397, 195, 205, 2],
+      [20, -394, 195, 205, 1.8], [24, -393, 195, 204, 2],
+      [25, -389, 195, 203, 0.6]], windows: [[1, 1], [2, 2]] },
+    { back: -370, profile: [[8, -397, 201, 211, 1], [13, -399, 201, 210.5, 1.1],
+      [18, -395, 200, 210, 2], [23, -396, 200, 209, 1.1],
+      [24, -394, 200, 209, 0.7]], windows: [[2, 1], [2, 2]] }
+  ];
+  for (const { back, profile, windows } of bays) {
+    const vertices = [], colors = [], seams = [];
+    const rows = profile.map(([y, x, z0, z1, bow]) => Array.from({ length: 5 }, (_, i) => {
+      const t = i / 4;
+      return [x - bow * Math.sin(Math.PI * t), y, THREE.MathUtils.lerp(z0, z1, t)];
+    }));
+    const addQuad = (a, c, d, e, color) => {
+      vertices.push(...a, ...c, ...d, ...a, ...d, ...e);
+      for (let i = 0; i < 6; i++) colors.push(color.r, color.g, color.b);
+    };
+    for (let r = 0; r < rows.length - 1; r++) {
+      const lower = rows[r], upper = rows[r + 1];
+      for (let i = 0; i < 4; i++) {
+        const [a, c, d, e] = [lower[i], lower[i + 1], upper[i + 1], upper[i]];
+        const color = palette[(i + r) % palette.length];
+        if (windows.some(([row, column]) => row === r && column === i)) {
+          const inset = (p, q, t) => p.map((value, axis) => THREE.MathUtils.lerp(value, q[axis], t));
+          const bottomLeft = inset(a, e, 0.24), bottomRight = inset(c, d, 0.24);
+          const topLeft = inset(a, e, 0.86), topRight = inset(c, d, 0.86);
+          addQuad(a, c, bottomRight, bottomLeft, color);
+          addQuad(bottomLeft, bottomRight, topRight, topLeft, glass);
+          addQuad(topLeft, topRight, d, e, color);
+        } else {
+          addQuad(a, c, d, e, color);
+        }
+        seams.push(...a, ...c, ...a, ...e);
+      }
+      for (const i of [0, 4]) {
+        const a = lower[i], c = upper[i];
+        addQuad(a, c, [back, c[1], c[2]], [back, a[1], a[2]], palette[i ? 1 : 3]);
+      }
+    }
+    const top = rows.at(-1);
+    for (let i = 0; i < 4; i++) {
+      const a = top[i], c = top[i + 1];
+      addQuad(a, c, [back, c[1], c[2]], [back, a[1], a[2]], palette[0]);
+    }
+    addWeismanSteel(b, parent, vertices, colors, seams, steel, panelInk, inkMat);
+  }
+
+  // Swept, folded canopy above the bridge-side entrance.
+  const canopy = [[-388, 10.5, 166], [-388, 12.8, 167], [-388.5, 16, 170],
+    [-387.5, 19.5, 174], [-385, 22.5, 179], [-383, 23.6, 184]];
+  const vertices = [], colors = [], seams = [];
+  const farEdge = ([x, y, z]) => [x + 15.5, y + 1.2, z - 1.3];
+  for (let i = 0; i < canopy.length - 1; i++) {
+    const a = canopy[i], c = canopy[i + 1], d = farEdge(c), e = farEdge(a);
+    vertices.push(...a, ...c, ...d, ...a, ...d, ...e);
+    const color = palette[(i + 1) % palette.length];
+    for (let j = 0; j < 6; j++) colors.push(color.r, color.g, color.b);
+    seams.push(...a, ...e);
+  }
+  addWeismanSteel(b, parent, vertices, colors, seams, steel, panelInk, inkMat);
+}
+
+function addWeismanSteel(b, parent, vertices, colors, seams, material, panelInk, inkMat) {
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geometry.computeVertexNormals();
+  addBuildingDetail(b, parent, geometry, material, inkMat);
+  const panelGeometry = new THREE.BufferGeometry();
+  panelGeometry.setAttribute('position', new THREE.Float32BufferAttribute(seams, 3));
+  parent.add(new THREE.LineSegments(panelGeometry, panelInk));
+}
+
 function addLandmarkSculpturalDetail(b, parent, inkMat) {
   const [cx, cz] = b.roofCenter || b.center;
 
   if (b.name === 'Northrop') {
-    // Stepped neoclassical crown & auditorium stage house inscribed inside Northrop's roof
-    const crownMat = new THREE.MeshStandardMaterial({ color: 0xd8c3a5, roughness: 0.75 });
-    const step1Geo = new THREE.BoxGeometry(44, 4.0, 26);
-    const step1 = new THREE.Mesh(step1Geo, crownMat);
-    step1.position.set(cx, b.height + 2.0, cz - 2);
-    step1.castShadow = true;
-    parent.add(step1);
-    parent.add(createEdgeLines(step1Geo, step1.position, inkMat));
-
-    const step2Geo = new THREE.BoxGeometry(30, 3.8, 16);
-    const step2 = new THREE.Mesh(step2Geo, crownMat);
-    step2.position.set(cx, b.height + 5.9, cz - 3);
-    step2.castShadow = true;
-    parent.add(step2);
-    parent.add(createEdgeLines(step2Geo, step2.position, inkMat));
-
-    // South grand portico colonnade facing Northrop Mall
-    const colMat = new THREE.MeshStandardMaterial({ color: 0xebe1cf, roughness: 0.7 });
-    for (let i = -4; i <= 4; i++) {
-      const colGeo = new THREE.CylinderGeometry(0.85, 0.85, b.height - 1.5, 8);
-      const col = new THREE.Mesh(colGeo, colMat);
-      col.position.set(cx + i * 4.2, (b.height - 1.5) / 2, cz + 26);
-      parent.add(col);
+    // Limestone colonnade along the south entrance on Northrop Mall.
+    const stone = new THREE.MeshStandardMaterial({ color: 0xe4d9c1, roughness: 0.8 });
+    for (let i = 0; i < 10; i++) {
+      const column = new THREE.CylinderGeometry(0.68, 0.85, 15.4, 10);
+      column.translate(-242.7 + i * 3.73, 7.7, -146.1);
+      addBuildingDetail(b, parent, column, stone, inkMat);
     }
+    const entablature = new THREE.BoxGeometry(36.4, 2.1, 2.4).translate(-225.9, 16.45, -146.4);
+    addBuildingDetail(b, parent, entablature, stone, inkMat);
   } else if (b.name === 'Huntington Bank Stadium') {
     // Detailed Gopher Football horseshoe stadium bowl: centered inside the actual OSM inner bowl hole (635.8, -190.4)
     const hx = 635.8, hz = -190.4;
@@ -1554,32 +1749,7 @@ function addLandmarkSculpturalDetail(b, parent, inkMat) {
     parent.add(arch);
     parent.add(createEdgeLines(archGeo, arch.position, inkMat, arch.rotation));
   } else if (b.name === 'Weisman Art Museum') {
-    // Sculptural stainless-steel Gehry facets strictly within Weisman's roof footprint
-    const steelMat = new THREE.MeshStandardMaterial({
-      color: 0xe6edf5,
-      roughness: 0.22,
-      metalness: 0.72
-    });
-    const facets = [
-      { dx: -8, dz: -3, r: 8.5, h: 11, rx: 0.2, ry: 0.4, rz: -0.15 },
-      { dx: -2, dz: 3, r: 9.5, h: 12.5, rx: -0.15, ry: 1.1, rz: 0.2 },
-      { dx: 5, dz: -2, r: 8.0, h: 10.5, rx: 0.22, ry: 2.0, rz: -0.12 },
-      { dx: 9, dz: 3, r: 7.5, h: 9.5, rx: -0.2, ry: 2.8, rz: 0.15 }
-    ];
-    for (const f of facets) {
-      const cGeo = new THREE.ConeGeometry(f.r, f.h, 5);
-      const shard = new THREE.Mesh(cGeo, steelMat);
-      shard.position.set(cx + f.dx, b.height + 1.8, cz + f.dz);
-      shard.rotation.set(f.rx, f.ry, f.rz);
-      shard.castShadow = true;
-      parent.add(shard);
-
-      const eGeo = new THREE.EdgesGeometry(cGeo, 15);
-      const eLine = new THREE.LineSegments(eGeo, inkMat);
-      eLine.position.copy(shard.position);
-      eLine.rotation.copy(shard.rotation);
-      parent.add(eLine);
-    }
+    buildWeisman(b, parent, inkMat);
   } else if (b.name === 'Pillsbury Hall' || b.name === 'Folwell Hall') {
     // Historic Knoll Romanesque / Jacobean clock & bell towers placed at the deepest interior pole
     const towerMat = new THREE.MeshStandardMaterial({ color: 0x8c2d23, roughness: 0.8 });
@@ -1691,48 +1861,30 @@ function addLandmarkSculpturalDetail(b, parent, inkMat) {
     dome.castShadow = true;
     parent.add(dome);
   } else if (b.name === 'Walter Library') {
-    // Neoclassical limestone clerestory & Great Hall skylight facing Northrop Mall
-    const stoneMat = new THREE.MeshStandardMaterial({ color: 0xdfd3be, roughness: 0.76 });
-    const glassMat = new THREE.MeshStandardMaterial({ color: 0x427296, roughness: 0.28, metalness: 0.4 });
-
-    const crownGeo = new THREE.BoxGeometry(38.0, 3.2, 38.0);
-    const crown = new THREE.Mesh(crownGeo, stoneMat);
-    crown.position.set(cx, b.height + 1.6, cz);
-    crown.castShadow = true;
-    parent.add(crown);
-    parent.add(createEdgeLines(crownGeo, crown.position, inkMat));
-
-    const skyGeo = new THREE.BoxGeometry(22.0, 1.8, 22.0);
-    const sky = new THREE.Mesh(skyGeo, glassMat);
-    sky.position.set(cx, b.height + 4.1, cz);
-    parent.add(sky);
-    parent.add(createEdgeLines(skyGeo, sky.position, inkMat));
-
-    // East colonnade facing Northrop Mall (x = -266.6)
+    const stone = new THREE.MeshStandardMaterial({ color: 0xdfd3be, roughness: 0.76 });
+    // East colonnade faces Northrop Mall below the lower roofline.
     for (let i = -3; i <= 3; i++) {
-      const colGeo = new THREE.CylinderGeometry(0.75, 0.75, b.height - 2.0, 8);
-      const col = new THREE.Mesh(colGeo, stoneMat);
-      col.position.set(-266.6, (b.height - 2.0) * 0.5, cz + i * 5.2);
-      parent.add(col);
+      const column = new THREE.CylinderGeometry(0.65, 0.75, 13.8, 8);
+      column.translate(-266.4, 6.9, cz + i * 5.2);
+      addBuildingDetail(b, parent, column, stone, inkMat);
     }
+    const cornice = new THREE.BoxGeometry(2.3, 1.5, 34.1).translate(-266.7, 14.55, cz);
+    addBuildingDetail(b, parent, cornice, stone, inkMat);
   } else if (b.name === 'Coffman Memorial Union') {
-    // Streamline Moderne / Neoclassical stepped central tower & south Mississippi River terrace crown
-    const stoneMat = new THREE.MeshStandardMaterial({ color: 0xdfd3be, roughness: 0.76 });
-    const brickMat = new THREE.MeshStandardMaterial({ color: 0xa34836, roughness: 0.8 });
+    const stone = new THREE.MeshStandardMaterial({ color: 0xcfc5af, roughness: 0.86 });
+    for (let i = 0; i < 8; i++) {
+      const pier = new THREE.BoxGeometry(0.9, 10.4, 1.15).translate(-240.5 + i * 4.67, 5.2, 189.06);
+      addBuildingDetail(b, parent, pier, stone, inkMat);
+    }
+    const cornice = new THREE.BoxGeometry(35, 1.5, 2).translate(-224.15, 11.15, 189.3);
+    addBuildingDetail(b, parent, cornice, stone, inkMat);
 
-    const step1Geo = new THREE.BoxGeometry(42.0, 3.8, 24.0);
-    const step1 = new THREE.Mesh(step1Geo, brickMat);
-    step1.position.set(-224.5, b.height + 1.9, 207.4);
-    step1.castShadow = true;
-    parent.add(step1);
-    parent.add(createEdgeLines(step1Geo, step1.position, inkMat));
-
-    const step2Geo = new THREE.BoxGeometry(26.0, 3.6, 16.0);
-    const step2 = new THREE.Mesh(step2Geo, stoneMat);
-    step2.position.set(-224.5, b.height + 5.6, 207.4);
-    step2.castShadow = true;
-    parent.add(step2);
-    parent.add(createEdgeLines(step2Geo, step2.position, inkMat));
+    // The recessed Fountain Terrace opens to Delaware Street.
+    for (const [height, front] of [[0.25, 249], [0.47, 246.4], [0.68, 243.5]]) {
+      const depth = front - 223.2;
+      const terrace = new THREE.BoxGeometry(28.8, height, depth).translate(-224.7, height / 2, front - depth / 2);
+      addBuildingDetail(b, parent, terrace, stone, inkMat);
+    }
   } else if (b.name === 'Armory') {
     // Norman castle corner turrets & crenellated battlements aligned with Armory's -29.7° (-0.518 rad) footprint
     const turretMat = new THREE.MeshStandardMaterial({ color: 0x9e472a, roughness: 0.82 });
@@ -2117,6 +2269,57 @@ function buildCarParts(bodyColor, isRobotaxi = false) {
   };
 }
 
+const carBodyMaterial = new THREE.MeshLambertMaterial({ vertexColors: true });
+const carLightMaterial = new THREE.MeshBasicMaterial({ vertexColors: true });
+const trafficRouteMaterial = new THREE.MeshBasicMaterial({
+  color: 0xe9664c, side: THREE.DoubleSide, opacity: 0.84, transparent: true
+});
+
+function addTrafficCar(vehicle) {
+  const K = vehicle.K;
+  const geometry = new THREE.BufferGeometry();
+  const positions = [], colors = [];
+  function triangle(color, a, b, c) {
+    positions.push(...a, ...b, ...c);
+    for (let i = 0; i < 3; i++) colors.push(color.r, color.g, color.b);
+  }
+  for (const part of K.parts) {
+    const [base, top] = vehiclePartRings(K.L, K.Wd / 2, part);
+    const lower = base.map(([x, z]) => [x, part.h0, z]);
+    const upper = top.map(([x, z]) => [x, part.h1, z]);
+    const sideColor = new THREE.Color(part.side), roofColor = new THREE.Color(part.roof);
+    for (let i = 0; i < lower.length; i++) {
+      const j = (i + 1) % lower.length;
+      triangle(sideColor, lower[i], upper[j], lower[j]);
+      triangle(sideColor, lower[i], upper[i], upper[j]);
+    }
+    for (let i = 1; i < upper.length - 1; i++) {
+      triangle(roofColor, upper[0], upper[i + 1], upper[i]);
+    }
+  }
+  const bodyVertices = positions.length / 3;
+  geometry.addGroup(0, bodyVertices, 0);
+  for (const [x, tint, direction] of [[K.L * 0.481, 0xffedc7, 1], [-K.L * 0.481, 0xd53b38, -1]]) {
+    const color = new THREE.Color(tint);
+    for (const z of [-0.65, 0.65]) {
+      const a = [x, 0.58, z - 0.16 * direction], b = [x, 0.58, z + 0.16 * direction];
+      const c = [x, 0.77, b[2]], d = [x, 0.77, a[2]];
+      triangle(color, a, c, b);
+      triangle(color, a, d, c);
+    }
+  }
+  geometry.addGroup(bodyVertices, positions.length / 3 - bodyVertices, 1);
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geometry.computeVertexNormals();
+  const mesh = new THREE.Mesh(geometry, [carBodyMaterial, carLightMaterial]);
+  mesh.receiveShadow = true;
+  mesh.userData.vehicle = vehicle;
+  vehicle.mesh = mesh;
+  carMeshes.push(mesh);
+  scene.add(mesh);
+}
+
 function computePolyline(pts) {
   const s = [0];
   for (let i = 1; i < pts.length; i++) {
@@ -2125,9 +2328,9 @@ function computePolyline(pts) {
   return { pts, s, total: s[s.length - 1] || 1 };
 }
 
-function sampleAlongRounded(sh, dist) {
+function sampleAlongRounded(sh, dist, wrap = true) {
   const total = sh.total;
-  const s = ((dist % total) + total) % total;
+  const s = wrap ? ((dist % total) + total) % total : Math.max(0, Math.min(total, dist));
   let i = 1;
   while (i < sh.s.length - 1 && sh.s[i] < s) i++;
   const a = sh.pts[i - 1];
@@ -2151,6 +2354,7 @@ function sampleAlongRounded(sh, dist) {
 function initFleetAndPeople(data) {
   fleet = [];
   const routes = data.transitRoutes || [];
+  const robotaxiRoutes = new Set();
   const carColors = ['#d94e3b', '#e6dfd3', '#496a80', '#d49b3b', '#5a7d58', '#6a5b6e', '#c2694a', '#3d4b54'];
 
   for (const r of routes) {
@@ -2187,7 +2391,10 @@ function initFleetAndPeople(data) {
         r: { name: routeNum, long: r.name.replace(/^Route \d+ /, ''), color: col }
       };
       const count = routeNum === '121' ? 5 : 3;
+      const returnTrip = r.returnPoints?.length > 1 ? computePolyline(r.returnPoints) : null;
       for (let i = 0; i < count; i++) {
+        const inbound = returnTrip && i % 2 === 1;
+        const trip = inbound ? returnTrip : sh;
         fleet.push({
           id: `UMN:${2100 + i + Number(routeNum)}`,
           kind: 'transit',
@@ -2195,33 +2402,40 @@ function initFleetAndPeople(data) {
           dest: routeNum === '121' ? 'St. Paul Student Center / West Bank' : routeNum === '122' ? 'University Ave & Dinkytown Loop' : '4th St & Superblock Circulator',
           nextStop: routeNum === '121' ? 'Coffman Memorial Union' : 'Jones-Eddy Circle',
           K,
-          sh,
-          dist: (sh.total / count) * i,
+          sh: trip,
+          nextTrip: inbound ? sh : returnTrip,
+          dist: (trip.total / count) * (i + 0.5),
           speed: 22 + (i % 2) * 3,
-          pingPong: true,
+          pingPong: !returnTrip,
           dirSign: i % 2 === 0 ? 1 : -1
         });
       }
     } else if (r.type === 'traffic') {
-      for (let i = 0; i < 11; i++) {
-        const isRobo = i === 0;
+      const count = r.cars ?? 5;
+      sh.highlight = new THREE.Mesh(buildRibbonGeometry(sh.pts, 0.85, 0.48), trafficRouteMaterial);
+      sh.highlight.visible = false;
+      scene.add(sh.highlight);
+      for (let i = 0; i < count; i++) {
+        const isRobo = i === 0 && !robotaxiRoutes.has(r.name);
         const cHex = isRobo ? '#ffffff' : carColors[(i + r.id.length) % carColors.length];
         const K = buildCarParts(cHex, isRobo);
-        fleet.push({
+        const vehicle = {
           id: `CAR:${r.id}_${i}`,
           kind: 'car',
           subKind: isRobo ? 'Autonomous Campus Research Vehicle' : 'Street traffic',
           dest: r.name,
           K,
           sh,
-          dist: (sh.total / 11) * i,
-          speed: 19 + (i % 4) * 3.5,
-          pingPong: true,
-          dirSign: i % 2 === 0 ? 1 : -1
-        });
+          dist: (sh.total / count) * (i + 0.5),
+          speed: 12 + (i % 4) * 0.45
+        };
+        addTrafficCar(vehicle);
+        fleet.push(vehicle);
       }
+      robotaxiRoutes.add(r.name);
     }
   }
+  document.getElementById('status-cars').textContent = `${carMeshes.length} street vehicles`;
 
   // Add 4 Mississippi River Boats following the exact 30-point OpenStreetMap Mississippi River waterway centerline
   const riverPath = computePolyline([
@@ -2319,6 +2533,40 @@ function footprintPoly(x0, x1, h, c, bow) {
   return [[x0, -h], [x1, -h], [x1, h], [x0, h]];
 }
 
+function vehiclePartRings(length, halfWidth, part) {
+  const x0 = part.a0 * length, x1 = part.a1 * length;
+  const width = halfWidth * (part.w ?? 1);
+  const chamfer = part.ch || 0, inset = part.ti || 0, taper = part.tw || 0;
+  const bow = (part.bow || 0) * length;
+  const corner = bow ? Math.min(chamfer, width) : chamfer;
+  return [
+    footprintPoly(x0, x1, width, corner, bow),
+    footprintPoly(x0 + inset, x1 - inset, width - taper,
+      Math.max(0, corner - Math.min(inset, taper)), Math.max(0, bow - inset))
+  ];
+}
+
+function updateTraffic(dt) {
+  const show = STATE.layers.cars;
+  for (const mesh of carMeshes) {
+    mesh.visible = show;
+    if (!show) continue;
+    const v = mesh.userData.vehicle;
+    v.dist = (v.dist + v.speed * dt) % v.sh.total;
+    const pos = sampleAlongRounded(v.sh, v.dist, false).w;
+    const before = sampleAlongRounded(v.sh, v.dist - 2.1, false).w;
+    const after = sampleAlongRounded(v.sh, v.dist + 2.1, false).w;
+    const dx = after[0] - before[0], dz = after[2] - before[2];
+    mesh.position.set(...pos);
+    mesh.rotation.y = -Math.atan2(dz, dx);
+    v.worldPos = pos;
+  }
+  if (highlightedTrafficRoute) highlightedTrafficRoute.visible = false;
+  const selected = STATE.selectedVehicle;
+  highlightedTrafficRoute = show && selected?.kind === 'car' ? selected.sh.highlight : null;
+  if (highlightedTrafficRoute) highlightedTrafficRoute.visible = true;
+}
+
 const tmpVec = new THREE.Vector3();
 function worldToScreen(wx, wy, wz, Wc, Hc) {
   tmpVec.set(wx, wy, wz);
@@ -2360,7 +2608,7 @@ function drawOverlayFrame(dt) {
   }
 
   // 2. If a transit vehicle is selected, draw its full route polyline underneath
-  if (STATE.selectedVehicle && STATE.selectedVehicle.sh) {
+  if (STATE.selectedVehicle?.sh && STATE.selectedVehicle.kind !== 'car') {
     const sv = STATE.selectedVehicle;
     const col = sv.K.r?.color || '#d94e3b';
     overlayCtx.save();
@@ -2407,9 +2655,15 @@ function drawOverlayFrame(dt) {
   for (const v of fleet) {
     if (v.kind === 'transit' && !STATE.layers.transit) continue;
     if (v.kind === 'boat' && !STATE.layers.boats) continue;
-    if (v.kind === 'car' && !STATE.layers.cars) continue;
+    if (v.kind === 'car') continue;
 
-    if (v.pingPong) {
+    if (v.nextTrip) {
+      v.dist += v.speed * dt;
+      if (v.dist >= v.sh.total) {
+        v.dist -= v.sh.total;
+        [v.sh, v.nextTrip] = [v.nextTrip, v.sh];
+      }
+    } else if (v.pingPong) {
       v.dist += v.speed * dt * v.dirSign;
       if (v.dist >= v.sh.total) {
         v.dist = v.sh.total;
@@ -2430,8 +2684,7 @@ function drawOverlayFrame(dt) {
     const scr = worldToScreen(pos.w[0], pos.w[1], pos.w[2], Wc, Hc);
     if (scr[0] < -160 || scr[1] < -160 || scr[0] > Wc + 160 || scr[1] > Hc + 160) continue;
 
-    // Building occlusion test (Small SF transit.js visibility):
-    // Hide cars completely when behind a building; fade live buses/trains or hide them unless selected
+    // Overlay transit fades behind buildings while selected vehicles stay trackable.
     let vis = 1;
     if (v.kind !== 'boat') {
       const nowT = performance.now();
@@ -2445,7 +2698,6 @@ function drawOverlayFrame(dt) {
     }
     v.smoothVis = (v.smoothVis ?? vis) + (vis - (v.smoothVis ?? vis)) * 0.25;
 
-    // Cars behind a building disappear completely; transit vehicles behind a building hide unless actively selected/followed
     const isSelectedOrFollowed = STATE.selectedVehicle === v || STATE.followTarget === v;
     if (v.smoothVis < 0.35 && !isSelectedOrFollowed) continue;
     const drawAlpha = isSelectedOrFollowed ? Math.max(0.38, v.smoothVis) : Math.min(1, Math.max(0, (v.smoothVis - 0.25) / 0.55));
@@ -2456,23 +2708,6 @@ function drawOverlayFrame(dt) {
 
   // Sort back-to-front
   drawList.sort((a, b) => b.depth - a.depth);
-
-  // Follow vehicle camera tracking
-  if (STATE.followTarget) {
-    const fv = STATE.followTarget;
-    if (fv.worldPos) {
-      controls.target.x += (fv.worldPos[0] - controls.target.x) * 0.14;
-      controls.target.z += (fv.worldPos[2] - controls.target.z) * 0.14;
-      const az = AZIMUTH_ANGLES[STATE.azimuthIdx];
-      const horizDist = ISO_DIST * Math.cos(ELEVATION_ANGLE);
-      const vertDist = ISO_DIST * Math.sin(ELEVATION_ANGLE);
-      camera.position.set(
-        controls.target.x + horizDist * Math.cos(az),
-        controls.target.y + vertDist,
-        controls.target.z + horizDist * Math.sin(az)
-      );
-    }
-  }
 
   const isNight = STATE.timeHours < 6.2 || STATE.timeHours > 19.3;
 
@@ -2583,19 +2818,9 @@ function drawOverlayFrame(dt) {
     const parts = K.parts.slice().sort((A, B) => A.h0 - B.h0 || along * ((B.a0 + B.a1) - (A.a0 + A.a1)));
 
     for (const q of parts) {
-      const x0 = q.a0 * K.L;
-      const x1 = q.a1 * K.L;
-      const hw2 = hw * (q.w ?? 1);
-      const c = q.ch || 0;
-      const ti = q.ti || 0;
-      const tw = q.tw || 0;
-      const bow = q.bow ? q.bow * K.L : 0;
-      const cB = bow ? Math.min(c, hw2) : c;
-
-      const F = footprintPoly(x0, x1, hw2, cB, bow);
+      const [F, roof] = vehiclePartRings(K.L, hw, q);
       const B = F.map(([a, b]) => corner(a, b, q.h0));
-      const T = footprintPoly(x0 + ti, x1 - ti, hw2 - tw, Math.max(0, cB - Math.min(ti, tw)), bow ? Math.max(0, bow - ti) : 0)
-        .map(([a, b]) => corner(a, b, q.h1));
+      const T = roof.map(([a, b]) => corner(a, b, q.h1));
 
       for (let i = 0; i < F.length; i++) {
         const j = (i + 1) % F.length;
@@ -2755,7 +2980,7 @@ function drawSelectedBuildingOutline(ctx, b, Wc, Hc) {
   const pts = b.footprint;
   if (!pts || pts.length < 3) return;
   const base = pts.map(([x, z]) => worldToScreen(x, 0.4, z, Wc, Hc));
-  const roof = pts.map(([x, z]) => worldToScreen(x, b.height + 0.5, z, Wc, Hc));
+  const roof = pts.map(([x, z]) => worldToScreen(x, (b.bodyHeight ?? b.height) + 0.5, z, Wc, Hc));
 
   let li = 0, ri = 0;
   base.forEach(([x], i) => {
@@ -3346,7 +3571,9 @@ function openBuildingCard(b, shouldFly = false) {
     <div class="card-actions">
       <button type="button" id="card-fly-btn">Fly closer</button>
     </div>
-    <p class="meta">Outline &amp; metadata: OpenStreetMap &amp; University of Minnesota Twin Cities campus records.</p>
+    <p class="meta">Outline &amp; metadata: OpenStreetMap &amp; University of Minnesota Twin Cities campus records.
+    ${b.osmPitchedRoof ? 'Roof shape: OpenStreetMap. Pitch is estimated.' :
+      b.bodyHeight !== undefined ? 'Roof elevations: USGS 3DEP LiDAR.' : ''}</p>
   `;
   cardEl.hidden = false;
   cardEl.querySelector('.x').onclick = closeCard;
@@ -3478,6 +3705,26 @@ function flyToWorld(tx, tz, targetZoom = 2.2) {
 function closeDropdown() {
   dropEl.hidden = true;
   document.querySelectorAll('.bar .tools button[aria-expanded]').forEach((b) => b.setAttribute('aria-expanded', 'false'));
+}
+
+function pickMapObject(event) {
+  pointer.set(event.clientX / window.innerWidth * 2 - 1, 1 - event.clientY / window.innerHeight * 2);
+  raycaster.setFromCamera(pointer, camera);
+  const [building] = raycaster.intersectObjects(buildingMeshes, false);
+  if (STATE.layers.cars) {
+    const [car] = raycaster.intersectObjects(carMeshes, false);
+    if (car && (!building || car.distance < building.distance)) {
+      const [occluder] = raycaster.intersectObjects(buildingOccluders, false);
+      if (!occluder || car.distance < occluder.distance) return car.object.userData;
+    }
+  }
+  return building?.object.userData;
+}
+
+function vehicleTooltip(v) {
+  const route = v.K.r;
+  const badge = route ? `<b style="background:${route.color};color:${luminance(route.color) > 0.55 ? '#111' : '#fff'}">${esc(route.name)}</b> ` : '';
+  return `${badge}${esc(route?.long || v.subKind)}${v.dest ? `<br><span>${esc(v.dest)}</span>` : ''}<br><span>click for 3D turntable &amp; route</span>`;
 }
 
 function setupUI() {
@@ -3698,10 +3945,7 @@ function setupUI() {
       } else if (hit2d.person) {
         tipEl.innerHTML = `${esc(hit2d.person.title)}<br><span>${esc(hit2d.person.tip)}</span>`;
       } else if (hit2d.vehicle) {
-        const v = hit2d.vehicle;
-        const R = v.K.r;
-        const badge = R ? `<b style="background:${R.color};color:${luminance(R.color) > 0.55 ? '#111' : '#fff'}">${esc(R.name)}</b> ` : '';
-        tipEl.innerHTML = `${badge}${esc(R?.long || v.subKind)}${v.dest ? `<br><span>to ${esc(v.dest)}</span>` : ''}<br><span>click for 3D turntable &amp; route</span>`;
+        tipEl.innerHTML = vehicleTooltip(hit2d.vehicle);
       }
       tipEl.style.left = `${e.clientX + 14}px`;
       tipEl.style.top = `${e.clientY + 14}px`;
@@ -3709,16 +3953,12 @@ function setupUI() {
       return;
     }
 
-    // 2. Check 3D building raycast
-    pointer.x = (e.clientX / window.innerWidth) * 2 - 1;
-    pointer.y = -(e.clientY / window.innerHeight) * 2 + 1;
-    raycaster.setFromCamera(pointer, camera);
-    const hits3d = raycaster.intersectObjects(buildingMeshes, false);
-
-    if (hits3d.length > 0) {
-      const b = hits3d[0].object.userData.building;
+    const hit = pickMapObject(e);
+    if (hit) {
       renderer.domElement.style.cursor = 'pointer';
-      tipEl.innerHTML = `${esc(b.name || `${b.district} Building`)}<br><span>${esc(b.district)} · ${b.levels} stories · click for details</span>`;
+      const b = hit.building;
+      tipEl.innerHTML = hit.vehicle ? vehicleTooltip(hit.vehicle) :
+        `${esc(b.name || `${b.district} Building`)}<br><span>${esc(b.district)} · ${b.levels} stories · click for details</span>`;
       tipEl.style.left = `${e.clientX + 14}px`;
       tipEl.style.top = `${e.clientY + 14}px`;
       tipEl.hidden = false;
@@ -3740,15 +3980,11 @@ function setupUI() {
       return;
     }
 
-    // Check 3D building click
-    pointer.x = (e.clientX / window.innerWidth) * 2 - 1;
-    pointer.y = -(e.clientY / window.innerHeight) * 2 + 1;
-    raycaster.setFromCamera(pointer, camera);
-    const hits3d = raycaster.intersectObjects(buildingMeshes, false);
-
-    if (hits3d.length > 0) {
-      const b = hits3d[0].object.userData.building;
-      openBuildingCard(b, false);
+    const hit = pickMapObject(e);
+    if (hit?.vehicle) {
+      openVehicleCard(hit.vehicle);
+    } else if (hit?.building) {
+      openBuildingCard(hit.building, false);
     } else {
       closeCard();
       closeDropdown();
@@ -3798,6 +4034,24 @@ function tick(now) {
     camera.zoom = a.startZoom + (a.endZoom - a.startZoom) * ease;
     camera.updateProjectionMatrix();
     if (t >= 1) STATE.cameraAnim = null;
+  }
+
+  updateTraffic(dt);
+  // Follow vehicle camera tracking
+  if (STATE.followTarget) {
+    const fv = STATE.followTarget;
+    if (fv.worldPos) {
+      controls.target.x += (fv.worldPos[0] - controls.target.x) * 0.14;
+      controls.target.z += (fv.worldPos[2] - controls.target.z) * 0.14;
+      const az = AZIMUTH_ANGLES[STATE.azimuthIdx];
+      const horizDist = ISO_DIST * Math.cos(ELEVATION_ANGLE);
+      const vertDist = ISO_DIST * Math.sin(ELEVATION_ANGLE);
+      camera.position.set(
+        controls.target.x + horizDist * Math.cos(az),
+        controls.target.y + vertDist,
+        controls.target.z + horizDist * Math.sin(az)
+      );
+    }
   }
 
   controls.update();
