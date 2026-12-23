@@ -17,9 +17,7 @@
 <!-- 2D Illustrated Overlay Canvas: Building Selection Wireframe, Multi-Block Inked Vehicles, Route Badges & Stop Dots -->
 <canvas id="overlay-canvas"></canvas>
 
-<!-- Atmospheric Sky & Weather Overlay Canvases (Small SF atmosphere.js style) -->
-<div id="sky-mult" class="sky-layer"></div>
-<div id="sky-glow" class="sky-layer"></div>
+<!-- Weather Overlay Canvas -->
 <canvas id="weather-canvas" class="sky-layer"></canvas>
 
 <!-- Paper Landmark Pins Layer -->
@@ -69,8 +67,8 @@
     <div class="preset-links">
       <button type="button" data-time="8.5">Morning (8:30a)</button>
       <button type="button" data-time="13.5">High Day (1:30p)</button>
-      <button type="button" data-time="16.8">Golden Hour (4:45p)</button>
-      <button type="button" data-time="19.5">Blue Hour (7:30p)</button>
+      <button type="button" data-time="18.4">Golden Hour (6:25p)</button>
+      <button type="button" data-time="19.6">Blue Hour (7:35p)</button>
       <button type="button" data-time="22.0">Night Lights (10:00p)</button>
     </div>
 
@@ -134,6 +132,25 @@
       <text x="22" y="22" class="lbl">N</text>
     </svg>
   </button>
+</div>
+
+<!-- Street view: walker to drag onto the map, and the controls shown while walking (walk.js) -->
+<button type="button" id="pegman" aria-label="Street view: drag onto the map, or press Enter to start here" title="Street view: drag me onto the map">
+  <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="3.2"/><path d="M8.2 9.4h7.6c.9 0 1.5.7 1.5 1.5v5.3h-1.9V23H8.6v-6.8H6.7v-5.3c0-.8.6-1.5 1.5-1.5z"/></svg>
+</button>
+<div id="peg-ghost" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="3.2"/><path d="M8.2 9.4h7.6c.9 0 1.5.7 1.5 1.5v5.3h-1.9V23H8.6v-6.8H6.7v-5.3c0-.8.6-1.5 1.5-1.5z"/></svg></div>
+<div id="walk-hud" hidden>
+  <div class="walk-pad" role="group" aria-label="Move">
+    <button type="button" data-move="tl" aria-label="Turn left"><svg viewBox="0 0 24 24"><path d="M14 6l-6 6 6 6"/></svg></button>
+    <button type="button" data-move="f" aria-label="Walk forward"><svg viewBox="0 0 24 24"><path d="M6 14l6-6 6 6"/></svg></button>
+    <button type="button" data-move="b" aria-label="Walk back"><svg viewBox="0 0 24 24"><path d="M6 10l6 6 6-6"/></svg></button>
+    <button type="button" data-move="tr" aria-label="Turn right"><svg viewBox="0 0 24 24"><path d="M10 6l6 6-6 6"/></svg></button>
+  </div>
+  <div class="walk-info">
+    <strong id="walk-place"></strong>
+    <span>Drag to look. Click the ground or use W A S D to walk, Shift to run.</span>
+  </div>
+  <button type="button" id="walk-exit">Back to map</button>
 </div>
 
 <!-- Bottom Right Interactive Minimap (Small SF minimap.js) -->
