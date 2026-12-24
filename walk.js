@@ -80,22 +80,24 @@ function barriers(bridges) {
       ring.forEach((p, i) => { const q = ring[(i + 1) % ring.length]; area += p[0] * q[1] - q[0] * p[1]; });
       const sign = area > 0 ? 1 : -1;
       ring.forEach((p, i) => {
-        const q = ring[(i + 1) % ring.length], L = Math.hypot(q[0] - p[0], q[1] - p[1]), n = Math.max(1, Math.round(L / 1.2));
+        const q = ring[(i + 1) % ring.length], L = Math.hypot(q[0] - p[0], q[1] - p[1]), n = Math.max(1, Math.round(L / 0.6));
         const ox = ((q[1] - p[1]) / L) * sign, oz = (-(q[0] - p[0]) / L) * sign;
         for (let k = 0; k < n; k++) {
           const at = (f, o) => [p[0] + (q[0] - p[0]) * f + ox * o, p[1] + (q[1] - p[1]) * f + oz * o];
           const y = h(...at((k + 0.5) / n, -0.3)), [mx, mz] = at((k + 0.5) / n, 1.1);
-          if (y === undefined || Math.abs(groundAt(mx, mz) - y) < drop || decksAt(mx, mz).some((o) => Math.abs(o.y - y) < 0.75)) continue;
+          // Steep stairs have dropped too far to be recognised a metre out, so look close to the edge as well.
+          const onward = [1.1, 0.4].some((o) => decksAt(...at((k + 0.5) / n, o)).some((e) => Math.abs(e.y - y) < 0.75));
+          if (y === undefined || Math.abs(groundAt(mx, mz) - y) < drop || onward) continue;
           add(at(k / n, -0.15), at((k + 1) / n, -0.15), [y - 0.4, y - 0.4], [y + 1.1, y + 1.1]);
         }
       });
     }
   }
   // The covered walkway on the Washington Avenue Bridge: walls with a doorway every fourteenth bay, posts along the middle.
-  const { a: [ax, az], b: [bx, bz], len } = bridges.wash, ux = (bx - ax) / len, uz = (bz - az) / len;
+  const { a: [ax, az], b: [bx, bz], len } = bridges.wash, ux = (bx - ax) / len, uz = (bz - az) / len, [from, to, bays] = bridges.wash.roof, bay = (to - from) / bays;
   const P = (s, t) => [ax + ux * s - uz * t, az + uz * s + ux * t], y = (p) => topFloorAt(...p);
-  for (let i = 0; i < 82; i++) {
-    const s = 11.5 + i * (402 / 82), e = s + 402 / 82;
+  for (let i = 0; i < bays; i++) {
+    const s = from + i * bay, e = s + bay;
     const line = (p, q) => add(p, q, [y(p) - 0.4, y(q) - 0.4], [y(p) + 3.2, y(q) + 3.2]);
     if (i % 14 !== 6) for (const t of [-4.9, 4.9]) line(P(s, t), P(e, t));
     if (i && i % 2 === 0) line(P(s, -0.15), P(s, 0.15));
@@ -168,7 +170,7 @@ export function createWalk(host) {
   const solids = data.buildings.map((b) => {
     const base = buildingBase(b.id);
     // Walls run down to wherever the ground is, unless the building hangs in the air.
-    return { ...boxed([b.footprint, ...(b.holes ?? [])]), building: b, base: b.minHeight ? base + b.minHeight : -Infinity, top: base + b.height };
+    return { ...boxed([b.footprint, ...(b.holes ?? [])]), building: b, base: b.minHeight ? base + b.minHeight : -Infinity, top: base + b.height, open: b.open?.spaces.filter((s) => !s.raised).map((s) => ({ ring: s.ring, top: base + s.height })) };
   });
   const inRing = (x, z, ring) => {
     let hit = false;
@@ -181,7 +183,12 @@ export function createWalk(host) {
   const inside = (o, x, z) => x >= o.x0 && x <= o.x1 && z >= o.z0 && z <= o.z1 && inRing(x, z, o.rings[0]) &&
     !o.rings.slice(1).some((r) => inRing(x, z, r));
   /** The building a person standing at height y would be inside, if any. */
-  const buildingAt = (x, z, y) => solids.find((o) => o.base < y + HEADROOM && o.top > y + 0.5 && inside(o, x, z));
+  const BLOCK = 32, blocks = new Map(), blockOf = (x, z) => Math.floor(x / BLOCK) * 10007 + Math.floor(z / BLOCK);
+  for (const o of solids) for (let i = Math.floor(o.x0 / BLOCK); i <= Math.floor(o.x1 / BLOCK); i++) for (let j = Math.floor(o.z0 / BLOCK); j <= Math.floor(o.z1 / BLOCK); j++) {
+    const k = i * 10007 + j;
+    if (blocks.has(k)) blocks.get(k).push(o); else blocks.set(k, [o]);
+  }
+  const buildingAt = (x, z, y) => blocks.get(blockOf(x, z))?.find((o) => o.base < y + HEADROOM && o.top > y + 0.5 && inside(o, x, z) && !o.open?.some((s) => y + 1.7 < s.top && inRing(x, z, s.ring)));
 
   const { beside, crosses: fenced } = createFences(host.bridges);
   const land = terrainGrid(), EDGE = 6;
@@ -402,9 +409,14 @@ export function createWalk(host) {
 
   return {
     camera, start, stop, update, resize, position: pos,
+    probe: { stride, levels, why(x, z, y, dx, dz) { // for route checks in the debug build
+      const nx = x + dx, nz = z + dz, next = footing(nx, nz, y), low = next - groundAt(nx, nz) < 0.3;
+      return blocked(nx, nz, next) ? (buildingAt(nx, nz, next)?.building.name ?? 'building') : low && host.trunkAt(nx, nz, 0.25) ? 'tree' : fenced(x, z, nx, nz, y) ? 'railing' : low && host.solidAt(nx, nz, 0.25) ? 'thing' : 'height';
+    } },
     get active() { return active; },
     get yaw() { return yaw; },
     set pitch(v) { pitch = v; },
+    set yaw(v) { yaw = v; },
     zoom(k) { camera.fov = Math.max(24, Math.min(80, camera.fov * k)); camera.updateProjectionMatrix(); }
   };
 }

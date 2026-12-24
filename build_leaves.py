@@ -7,7 +7,9 @@ bottom centre. A cell is 1.1 m of branch. Twigs and leaves are laid out in depth
   foliage_X_m.webp  its smaller mips, stacked: averaging a spray turns it into a solid oval at a distance,
                     so every level is cut out again with the same share of sky as the full picture
   foliage_X_n.webp  each leaf's own tilt (red, green) and how open to the light it is (blue)
+  foliage_cards.json  for every cell a tight outline of what is painted there in any season (see outlines())
 """
+import json
 import math
 import os
 import random
@@ -17,6 +19,7 @@ from multiprocessing import Pool
 import numpy as np
 from PIL import Image
 from scipy import ndimage as ndi
+from scipy.spatial import ConvexHull
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 SRC = sys.argv[1]
@@ -363,6 +366,37 @@ def sheet(cells, name):
         bg = Image.new("RGBA", q.size, (150, 180, 220, 255)); bg.alpha_composite(q); bg.convert("RGB").save(f"{SRC}/prev_{name}{tail}.jpg")
 
 
+def outlines():
+    """For every cell the smallest hexagon found around what is painted there in any season: [u, v], u from -1 (left) to 1,
+    v from 0 (foot of the stem) to 1. Drawn as full squares, almost half of the cards would be drawn for nothing."""
+    alpha = np.max([np.asarray(Image.open(f"{ROOT}/textures/foliage_{n}.webp"))[..., 3] for n in ("summer", "winter")], 0) > 90
+    c, out = alpha.shape[0] // GRID, []
+    for i in range(GRID * GRID):
+        a = ndi.binary_opening(alpha[i // GRID * c:(i // GRID + 1) * c, i % GRID * c:(i % GRID + 1) * c][::-1])
+        v, u = np.nonzero(a)
+        pts = np.r_[np.c_[u, v], np.c_[u + 1, v], np.c_[u, v + 1], np.c_[u + 1, v + 1]] / c
+        p = pts[ConvexHull(pts).vertices]
+        p = [tuple(np.clip(q + (q - p.mean(0)) * 0.015, 0, 1)) for q in p]  # the smaller mips are a little wider
+        while len(p) > 6:  # drop the edge whose neighbours, run on until they meet, add least
+            best = None
+            for k in range(len(p)):
+                a0, a1, b1, b0 = (np.array(p[(k + d) % len(p)]) for d in (-1, 0, 1, 2))
+                d, e = a1 - a0, b1 - b0
+                m = d[0] * e[1] - d[1] * e[0]
+                if abs(m) < 1e-9: continue
+                t = ((b0[0] - a0[0]) * e[1] - (b0[1] - a0[1]) * e[0]) / m
+                x = a0 + d * t
+                if t < 1 or (x < -1e-6).any() or (x > 1 + 1e-6).any(): continue
+                size = abs((b1[0] - a1[0]) * (x[1] - a1[1]) - (b1[1] - a1[1]) * (x[0] - a1[0]))
+                if best is None or size < best[0]: best = (size, k, tuple(x))
+            if best is None:  # nothing can be run on inside the cell: give up the bluntest corner's point
+                break
+            k = best[1]; j = (k + 1) % len(p)
+            p[k] = best[2]; del p[j]
+        out.append([[round(x * 2 - 1, 3), round(y, 3)] for x, y in p])
+    json.dump(out, open(f"{ROOT}/foliage_cards.json", "w"), separators=(",", ":"))
+
+
 def bark():
     """One furrowed grey bark for every tree; foliage.js tints it."""
     p = f"{SRC}/Bark007/Bark007_1K-JPG_"
@@ -400,4 +434,5 @@ if __name__ == "__main__":
         w = [j.get() if j else s[i] for i, j in enumerate(w)]
     sheet(s, "summer")
     sheet(w, "winter")
+    outlines()
     bark()

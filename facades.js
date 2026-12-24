@@ -1,4 +1,5 @@
 import * as THREE from './vendor/three.module.js';
+import { onQualityChange, quality } from './quality.js';
 
 // Façade shader and per-building styles for buildings.js.
 //
@@ -12,9 +13,12 @@ export const uniforms = {
   uMasonry: { value: null },
   uMasonryN: { value: null },
   uRooms: { value: null },
+  uRoomLod: { value: 0 }, // 0, or -1 when the pictures are half size
   uNight: { value: 0 },
   uSnow: { value: 0 },
-  uGlare: { value: 1 }
+  uGlare: { value: 1 },
+  uCoarse: { value: 0.5 }, // metres per pixel from which masonry is a plain colour
+  uEffects: { value: 1 } // 1 everything, below 0.75 flat pictures for rooms, 0 no relief and a plain shape for the street in the glass
 };
 
 // ------------------------------------------------------------------------------- materials
@@ -29,7 +33,7 @@ const LAYERS = [
 export const MAT = {
   ...Object.fromEntries(LAYERS.map(([n], i) => [n, i])),
   smooth: 9, metal: 10, glass: 11, wood: 12, paint: 13, steel: 14, lamp: 15, fabric: 16, seam: 17, panel: 18,
-  board: 19, rib: 20, bars: 21 // jointed cladding boards, corrugated metal, upright railing bars
+  board: 19, rib: 20, bars: 21, louvre: 22 // jointed cladding boards, corrugated metal, upright railing bars, glass with no lit room behind
 };
 
 // Rooms seen through windows (textures/bldg_rooms*.webp): path-traced once in Blender from CC0 Poly
@@ -50,60 +54,68 @@ function placeholder(r, g, b) {
   return t;
 }
 
-async function loadLayers(suffix, size, srgb) {
-  const canvas = Object.assign(document.createElement('canvas'), { width: size, height: size });
-  const c = canvas.getContext('2d', { willReadFrequently: true });
-  const data = new Uint8Array(size * size * 4 * LAYERS.length);
-  await Promise.all(LAYERS.map(async ([name], layer) => {
-    const img = new Image();
-    img.src = `./textures/bldg_${name}${suffix}.jpg`;
-    await img.decode();
-    c.setTransform(1, 0, 0, -1, 0, size); // v runs upward
-    c.drawImage(img, 0, 0, size, size);
-    data.set(c.getImageData(0, 0, size, size).data, layer * size * size * 4);
-  }));
-  const t = new THREE.DataArrayTexture(data, size, size, LAYERS.length);
-  t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.minFilter = THREE.LinearMipmapLinearFilter;
-  t.magFilter = THREE.LinearFilter;
-  t.generateMipmaps = true;
-  t.anisotropy = 8;
-  if (srgb) t.colorSpace = THREE.SRGBColorSpace;
-  t.needsUpdate = true;
-  return t;
+/** Pictures → one block of texels, off the main thread: this takes long enough to be felt. */
+async function unpack({ files, depth, size, count, two }) { // runs inside a worker
+  const canvas = new OffscreenCanvas(size, size), c = canvas.getContext('2d', { willReadFrequently: true });
+  c.setTransform(1, 0, 0, -1, 0, size); // v runs upward
+  c.imageSmoothingQuality = 'high';
+  const open = async (url) => createImageBitmap(await (await fetch(url)).blob());
+  const images = await Promise.all(files.map(open)), z = depth && await open(depth), n = two ? 2 : 4;
+  const data = new Uint8Array(size * size * n * count);
+  // One picture per layer, or all of them stacked in one column.
+  const layer = (from, i) => { const e = from.width; c.drawImage(from, 0, files.length === 1 ? i * e : 0, e, e, 0, 0, size, size); return c.getImageData(0, 0, size, size).data; };
+  for (let i = 0; i < count; i++) {
+    const at = i * size * size * n, px = layer(images[files.length === 1 ? 0 : i], i);
+    if (two) for (let k = 0, j = at; k < px.length; k += 4) { data[j++] = px[k]; data[j++] = px[k + 1]; }
+    else data.set(px, at);
+    if (z) { const a = layer(z, i); for (let k = 0; k < a.length; k += 4) data[at + k + 3] = a[k]; }
+  }
+  return data;
+}
+let worker = null;
+const waiting = [];
+function texels(job) {
+  const at = (f) => new URL(`./textures/${f}`, import.meta.url).href, order = { ...job, files: job.files.map(at), depth: job.depth && at(job.depth) };
+  if (!worker) {
+    const code = `${unpack}\nlet last = Promise.resolve();\nonmessage = ({ data }) => { last = last.then(() => unpack(data)).then((t) => postMessage(t, [t.buffer]), () => postMessage(null)); };`;
+    worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
+    worker.onmessage = ({ data }) => { waiting.shift()(data); if (!waiting.length) { worker.terminate(); worker = null; } };
+  }
+  return new Promise((done) => { waiting.push(done); worker.postMessage(order); });
 }
 
-async function loadRooms() {
-  const strip = async (file) => {
-    const img = new Image();
-    img.src = `./textures/${file}`;
-    await img.decode();
-    const canvas = Object.assign(document.createElement('canvas'), { width: ROOM_PX, height: ROOM_PX });
-    const c = canvas.getContext('2d', { willReadFrequently: true });
-    c.setTransform(1, 0, 0, -1, 0, ROOM_PX);
-    const cell = img.width; // rooms are stacked in one column
-    return (i) => { c.drawImage(img, 0, i * cell, cell, cell, 0, 0, ROOM_PX, ROOM_PX); return c.getImageData(0, 0, ROOM_PX, ROOM_PX).data; };
-  };
-  const [colour, depth] = await Promise.all([strip('bldg_rooms.webp'), strip('bldg_rooms_z.webp')]);
-  const data = new Uint8Array(ROOM_PX * ROOM_PX * 4 * ROOMS.length);
-  for (let i = 0; i < ROOMS.length; i++) {
-    const at = i * ROOM_PX * ROOM_PX * 4, z = depth(i);
-    data.set(colour(i), at);
-    for (let k = 0; k < z.length; k += 4) data[at + k + 3] = z[k];
-  }
-  const t = new THREE.DataArrayTexture(data, ROOM_PX, ROOM_PX, ROOMS.length);
+async function loadArray(uniform, job, { srgb = false, repeat = true } = {}) {
+  const data = await texels(job);
+  if (!data) return; // the plain colours stay
+  const t = new THREE.DataArrayTexture(data, job.size, job.size, job.count);
+  if (job.two) t.format = THREE.RGFormat;
+  if (repeat) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = quality.detail < 1 ? 4 : 8; }
   t.minFilter = THREE.LinearMipmapLinearFilter;
   t.magFilter = THREE.LinearFilter;
   t.generateMipmaps = true;
-  t.colorSpace = THREE.SRGBColorSpace;
+  if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+  t.onUpdate = () => { t.image.data = null; }; // the graphics card has it now
   t.needsUpdate = true;
-  return t;
+  uniform.value?.dispose();
+  uniform.value = t;
+}
+
+let sharp = 0; // detail the pictures were loaded for
+function loadPictures() {
+  const k = quality.detail < 1 ? 0.5 : 1;
+  if (k <= sharp) return;
+  sharp = k;
+  const files = (end) => LAYERS.map(([n]) => `bldg_${n}${end}.jpg`), count = LAYERS.length;
+  loadArray(uniforms.uMasonry, { files: files(''), size: 1024 * k, count }, { srgb: true });
+  loadArray(uniforms.uMasonryN, { files: files('_n'), size: 512 * k, count, two: true });
+  loadArray(uniforms.uRooms, { files: ['bldg_rooms.webp'], depth: 'bldg_rooms_z.webp', size: ROOM_PX * k, count: ROOMS.length }, { srgb: true, repeat: false });
+  uniforms.uRoomLod.value = Math.log2(k);
 }
 
 const SURFACES = `
   precision highp sampler2DArray;
   uniform sampler2DArray uMasonry, uMasonryN, uRooms;
-  uniform float uNight, uGlare, uSnow;
+  uniform float uNight, uGlare, uSnow, uRoomLod, uEffects, uCoarse;
   const float ROOM_DEEP[${ROOMS.length}] = float[${ROOMS.length}](${ROOMS.map(([, d]) => d.toFixed(3)).join(',')});
   const float LAYER_SIZE[9] = float[9](${LAYERS.map(([, s]) => s.toFixed(2)).join(',')});
   float bHash(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
@@ -114,6 +126,12 @@ const SURFACES = `
   // Colour ratio of a photographed material; n is its tangent-space normal.
   vec3 bSurface(float code, vec2 uv, vec2 dx, vec2 dy, vec3 tint, out vec3 n) {
     n = vec3(0, 0, 1);
+    #ifdef COARSE
+    if (code > 8.5) return vec3(1.0);
+    float ruddy = clamp((tint.r / max(tint.b, 0.01) - 1.4) * 1.2, 0.0, 1.0) * 0.4;
+    vec3 mean = code > 0.5 && code < 1.5 ? mix(vec3(1.0), mix(vec3(0.94), vec3(0.989, 0.963, 0.822), ruddy), 0.72) : vec3(0.968);
+    return mean * (0.9 + 0.2 * bNoise(uv * 0.21 + code * 7.0));
+    #else
     if (code > 20.5) return vec3(1.0);
     if (code > 18.5) {
       vec2 w = abs(dx) + abs(dy) + 1e-4;
@@ -129,14 +147,21 @@ const SURFACES = `
     if (code > 8.5) return vec3(0.96 + 0.08 * bNoise(uv * 1.7));
     int layer = int(code + 0.5);
     float s = 1.0 / LAYER_SIZE[layer];
-    vec3 c = textureGrad(uMasonry, vec3(uv * s, layer), dx * s, dy * s).rgb / 0.22;
-    n = textureGrad(uMasonryN, vec3(uv * s, layer), dx * s, dy * s).xyz * 2.0 - 1.0;
+    vec3 c;
+    if (max(abs(dx.x) + abs(dy.x), abs(dx.y) + abs(dy.y)) > uCoarse) { // from the air or far away only their average is left
+      c = layer == 1 ? vec3(0.989, 0.963, 0.822) : vec3(0.97, 0.968, 0.964);
+    } else {
+      c = textureGrad(uMasonry, vec3(uv * s, layer), dx * s, dy * s).rgb / 0.22;
+      if (uEffects > 0.0) n.xy = textureGrad(uMasonryN, vec3(uv * s, layer), dx * s, dy * s).xy * 2.0 - 1.0;
+      n.z = sqrt(max(0.0, 1.0 - dot(n.xy, n.xy)));
+    }
     // The photographs of brick are red; on buff or grey walls keep only their light and dark.
     float red = clamp((tint.r / max(tint.b, 0.01) - 1.4) * 1.2, 0.0, 1.0);
     c = mix(vec3(dot(c, vec3(0.4, 0.4, 0.2))), c, red * 0.4);
     if (code < 1.5) c = mix(vec3(1.0), c, 0.72);
     // Large, faint variation hides the repeat.
     return c * (0.9 + 0.2 * bNoise(uv * 0.21 + code * 7.0));
+    #endif
   }
   float bRoughness(float code) {
     return code > 18.5 ? (code > 19.5 ? 0.45 : 0.62) : code < 8.5 ? 0.9 : code < 9.5 ? 0.82 : code < 10.5 ? 0.42 : code < 11.5 ? 0.06 : code < 12.5 ? 0.6 : code < 13.5 ? 0.5
@@ -148,6 +173,9 @@ const SURFACES = `
   // read from a blurred level and steep rays are bent inward: a picture taken from one spot has
   // nothing to show behind its furniture, and sharp depth tears it to strips there.
   vec3 bRoom(int layer, vec2 p, vec3 r, float lod, float near) {
+    #ifdef COARSE
+    return textureLod(uRooms, vec3(0.5, 0.5, layer), 7.0).rgb;
+    #else
     float deep = ROOM_DEEP[layer];
     r.xy /= 1.0 + 0.4 * length(r.xy / r.z);
     vec2 far = (step(vec2(0.0), r.xy) - p) / (sign(r.xy) * max(abs(r.xy), 1e-4));
@@ -156,10 +184,10 @@ const SURFACES = `
       float was = 0.0;
       for (int i = 1; i <= 16; i++) {
         float k = t * float(i) / 16.0, z = r.z * k;
-        if (z > textureLod(uRooms, vec3((p + r.xy * k - 0.5) / (1.0 + deep * z) + 0.5, layer), 5.5).a) {
+        if (z > textureLod(uRooms, vec3((p + r.xy * k - 0.5) / (1.0 + deep * z) + 0.5, layer), 5.5 + uRoomLod).a) {
           for (int j = 0; j < 5; j++) {
             float m = (was + k) * 0.5; z = r.z * m;
-            if (z > textureLod(uRooms, vec3((p + r.xy * m - 0.5) / (1.0 + deep * z) + 0.5, layer), 5.5).a) k = m; else was = m;
+            if (z > textureLod(uRooms, vec3((p + r.xy * m - 0.5) / (1.0 + deep * z) + 0.5, layer), 5.5 + uRoomLod).a) k = m; else was = m;
           }
           t = k;
           break;
@@ -168,11 +196,13 @@ const SURFACES = `
       }
     }
     float z = r.z * t;
-    return textureLod(uRooms, vec3(clamp((p + r.xy * t - 0.5) / (1.0 + deep * z) + 0.5, 0.004, 0.996), layer), max(0.0, lod - log2(1.0 + deep * z))).rgb;
+    return textureLod(uRooms, vec3(clamp((p + r.xy * t - 0.5) / (1.0 + deep * z) + 0.5, 0.004, 0.996), layer), max(0.0, lod + uRoomLod - log2(1.0 + deep * z))).rgb;
+    #endif
   }
   // What stands across the street: the environment map only knows the sky and a flat horizon, so
   // panes would all show the same gradient. Returns coverage in a and colour in rgb.
   vec4 bAcross(vec3 r, vec2 at) {
+    if (uEffects <= 0.0) return vec4(0.28, 0.25, 0.19, smoothstep(0.32, 0.12, r.y));
     float az = atan(r.x, r.z) * 5.0 + dot(at, vec2(0.11, 0.07)), id = floor(az), h = bHash(vec2(id, 4.0));
     float roof = 0.1 + 0.34 * h * h, crown = 0.06 + 0.3 * bNoise(vec2(az * 1.3 + 40.0, 2.0)) + 0.05 * bNoise(vec2(az * 9.0, r.y * 30.0));
     float house = smoothstep(roof + 0.012, roof - 0.012, r.y), tree = smoothstep(crown + 0.03, crown - 0.03, r.y) * step(0.42, bHash(vec2(floor(az * 0.6), 9.0)));
@@ -210,7 +240,7 @@ const GLASS_SKY = `#include <emissivemap_fragment>
 
 // Swap part of the mirrored sky for the other side of the street, as bright as the sky makes it.
 const ACROSS = (at) => `#include <lights_fragment_maps>
-  #if defined( USE_ENVMAP ) && defined( RE_IndirectSpecular )
+  #if defined( USE_ENVMAP ) && defined( RE_IndirectSpecular ) && ! defined( COARSE )
   if (bGlass > 0.0 && !isOrthographic) {
     vec4 across = bAcross(inverseTransformDirection(reflect(-geometryViewDir, geometryNormal), viewMatrix), ${at});
     float sky = max(dot(iblIrradiance, vec3(0.2, 0.7, 0.1)) * 0.32, 0.0);
@@ -218,8 +248,10 @@ const ACROSS = (at) => `#include <lights_fragment_maps>
   }
   #endif`;
 
-export function createWallMaterial() {
+/** coarse: for the map, where a pixel is half a metre or more: no photographs, relief, rooms or weathering. */
+export function createWallMaterial({ coarse = false } = {}) {
   const mat = new THREE.MeshStandardMaterial({ roughness: 0.9, metalness: 0 });
+  if (coarse) mat.defines.COARSE = '';
   mat.onBeforeCompile = (s) => {
     Object.assign(s.uniforms, uniforms);
     s.vertexShader = `
@@ -322,31 +354,39 @@ export function createWallMaterial() {
           if (trimK > 0.5) { tint = fTrimC.rgb; code = fTrimC.a; }
         }
         vec2 tuv = vec2(-vWall.x, vWall.y), tdx = vec2(-dx.x, dx.y), tdy = vec2(-dy.x, dy.y);
-        vec3 col = tint * bSurface(code, tuv, tdx, tdy, tint, tn);
-        if (code < 4.5 && trimK < 0.5) { // each building has its own batch of brick; rain and soot mark every wall
-          float bh = bHash(vec2(seed, 3.7)), under = max(fCell.w - vWall.y, 0.0), wx = vWall.x + seed * 3.1;
-          col *= 1.0 + vec3(0.13, 0.09, 0.05) * (bh - 0.5) + 0.12 * (bHash(vec2(seed, 8.1)) - 0.5);
-          float run = bNoise(vec2(wx * 3.7, vWall.y * 0.13)) * bNoise(vec2(wx * 0.21, vWall.y * 0.3 + 5.0));
-          col *= 1.0 - (0.26 * exp(-under * 0.5) + 0.05) * smoothstep(0.15, 0.75, run);
-          col *= 0.9 + 0.2 * bNoise(vec2(wx * 0.13, vWall.y * 0.19));
-          float bloom = smoothstep(0.55, 0.85, bNoise(vec2(wx * 0.33, vWall.y * 0.4 + 9.0)));
-          col = mix(col, vec3(dot(col, vec3(0.45, 0.4, 0.15))) * 1.22, 0.2 * bloom);
-          if (fOpen.x <= 0.0 && fCell.w - fCell.z > 2.0 && fGround.z > 9.0) { // blank walls: movement joints and header courses
-            float n = max(1.0, floor(fGround.z / 7.5)), jx = abs(fract(vWall.x * n / fGround.z + 0.5) - 0.5) * fGround.z / n;
-            col *= 1.0 - 0.6 * clamp((0.011 - jx) / fw.x + 0.5, 0.0, 1.0) * min(1.0, 0.022 / fw.x);
-            if (code < 1.5) col *= 1.0 - 0.13 * bBox(mod(vWall.y, 2.03), 0.0, 0.2, fw.y);
-          }
-        }
-        // Splashed soil at the foot of the wall and soot under the eaves.
-        shadeK *= 1.0 - 0.22 * exp(-max(0.0, vWall.y - fGround.x - fGround.y * vWall.x) * 1.6);
-        bRough = bRoughness(code); bMet = bMetal(code);
-        bNormal = normalize(-T * tn.x + B * tn.y + N * max(tn.z, 0.2));
-        col *= shadeK;
-
+        vec3 col = tint;
+        bNormal = N; bMet = bMetal(code);
         float ins = open ? clamp(0.5 - max(d / aa, -1e3), 0.0, 1.0) : 0.0;
         if (wide && !tall) ins *= bBox(vWall.x, 0.35, fGround.z - 0.35, fw.x); // ribbons stop short of the corners
         float farK = smoothstep(0.25, 0.8, max(fw.x / bay, fw.y / storey));
-        if (ins > 0.0) {
+        if (ins < 1.0 && farK < 1.0 || o.x <= 0.0) { // some wall shows
+          col = tint * bSurface(code, tuv, tdx, tdy, tint, tn);
+          if (code < 4.5 && trimK < 0.5) { // each building has its own batch of brick; rain and soot mark every wall
+            float bh = bHash(vec2(seed, 3.7)), under = max(fCell.w - vWall.y, 0.0), wx = vWall.x + seed * 3.1;
+            col *= 1.0 + vec3(0.13, 0.09, 0.05) * (bh - 0.5) + 0.12 * (bHash(vec2(seed, 8.1)) - 0.5);
+            
+            #ifdef COARSE
+            float run = 0.17;
+            #else
+            float run = aa > uCoarse ? 0.17 : smoothstep(0.15, 0.75, bNoise(vec2(wx * 3.7, vWall.y * 0.13)) * bNoise(vec2(wx * 0.21, vWall.y * 0.3 + 5.0)));
+            #endif
+            col *= 1.0 - (0.26 * exp(-under * 0.5) + 0.05) * run;
+            col *= 0.9 + 0.2 * bNoise(vec2(wx * 0.13, vWall.y * 0.19));
+            float bloom = smoothstep(0.55, 0.85, bNoise(vec2(wx * 0.33, vWall.y * 0.4 + 9.0)));
+            col = mix(col, vec3(dot(col, vec3(0.45, 0.4, 0.15))) * 1.22, 0.2 * bloom);
+            if (fOpen.x <= 0.0 && fCell.w - fCell.z > 2.0 && fGround.z > 9.0) { // blank walls: movement joints and header courses
+              float n = max(1.0, floor(fGround.z / 7.5)), jx = abs(fract(vWall.x * n / fGround.z + 0.5) - 0.5) * fGround.z / n;
+              col *= 1.0 - 0.6 * clamp((0.011 - jx) / fw.x + 0.5, 0.0, 1.0) * min(1.0, 0.022 / fw.x);
+              if (code < 1.5) col *= 1.0 - 0.13 * bBox(mod(vWall.y, 2.03), 0.0, 0.2, fw.y);
+            }
+          }
+          // Splashed soil at the foot of the wall and soot under the eaves.
+          shadeK *= 1.0 - 0.22 * exp(-max(0.0, vWall.y - fGround.x - fGround.y * vWall.x) * 1.6);
+          bRough = bRoughness(code); bMet = bMetal(code);
+          bNormal = normalize(-T * tn.x + B * tn.y + N * max(tn.z, 0.2));
+          col *= shadeK;
+        }
+        if (ins > 0.0 && farK < 1.0) {
           vec2 q = p + k * o.w;
           vec3 e = bEdges(q, hole, arch);
           float D = max(e.x, max(e.y, e.z));
@@ -354,8 +394,8 @@ export function createWallMaterial() {
           vec3 c2, n2 = N; float rough2 = 0.9, gl = 0.0, sun2; vec3 glow = vec3(0.0);
           // Sun entering the opening, measured at the glass and part way along the reveals.
           float litBack = clamp(0.5 - bDist(q + sunK * o.w, hole, arch) / 0.035, 0.0, 1.0);
-          vec3 rc; float sunR = 0.0;
-          {
+          vec3 rc = vec3(0.0); float sunR = 0.0;
+          if (reveal > 0.0) {
             bool isSill = e.y > max(e.x, e.z);
             vec3 stone = isSill || fTrim.w > 0.0 ? fTrimC.rgb : fWallC.rgb;
             vec3 rn; rc = stone * bSurface(isSill || fTrim.w > 0.0 ? fTrimC.a : fWallC.a, tuv * 1.03, tdx, tdy, stone, rn);
@@ -383,22 +423,10 @@ export function createWallMaterial() {
           vec2 room = vec2(bi, si), suite = vec2(first, si);
           float h1 = bHash(suite + seed * 1.7), h2 = bHash(room * 1.3 + seed + 5.1), h3 = bHash(room * 0.7 + seed + 9.4), h4 = bHash(suite * 1.9 + seed + 2.3);
           vec2 w = q + k * 0.05;
-          vec3 inside;
-          float dayK, isLit = step(1.0 - fFinish.w, h1);
+          vec3 inside = vec3(0.0);
+          float dayK = 0.0, isLit = step(1.0 - fFinish.w, h1);
           // Close to the glass, or along it, one sees the street in it and only a dim blur behind.
           bMirror = isOrthographic ? 0.0 : max(smoothstep(6.5, 2.5, length(vViewPosition)), smoothstep(0.85, 0.4, r.z));
-          bool sheer = fFrameC.a > 0.5; // tinted curtain wall: no room behind
-          if (sheer) { bMirror = 1.0; inside = vec3(0.1, 0.13, 0.15) * (0.8 + 0.4 * h2); dayK = 0.6; }
-          else {
-            float rw = bay * share, rh = max(storey - 0.2, 2.2), count = max(fFinish.y, 1.0);
-            int layer = int(fFinish.x + floor(h4 * count * 0.999));
-            vec3 ray = vec3(r.x / rw, r.y / rh, r.z / (ROOM_DEEP[layer] * max(rw, 3.4)));
-            vec2 from = clamp(vec2((w.x + (bi - first * share - (share - 1.0) * 0.5) * bay) / rw + 0.5, w.y / rh), 0.002, 0.998);
-            if (count > 1.5 && h3 > 0.5) { from.x = 1.0 - from.x; ray.x = -ray.x; }
-            inside = bRoom(layer, from, ray, log2(max(fw.x / rw, fw.y / rh) * ${ROOM_PX}.0 + 1e-6) + 2.6 * bMirror, step(aa, 0.022));
-            inside *= mix(vec3(1.0), vec3(0.9 + 0.25 * h2, 0.95, 1.15 - 0.3 * h2), 0.6);
-            dayK = (count < 1.5 ? 1.15 : 0.45 + 0.55 * h2 + 0.5 * isLit) * (1.0 - 0.62 * bMirror);
-          }
           float drop = h2 < fPanel.w ? (tall ? storey - 0.3 : o.z) - H * (0.12 + 0.86 * h3 * h3) : 1e3;
           if (h2 < fPanel.w && cols > 1.0) drop -= H * 0.3 * bHash(vec2(floor(g.x / cell.x), h3 * 50.0)) * step(0.5, h4); // each pane its own blind
           if (fPanel.w > 0.99) drop = -1.0; // papered over
@@ -409,6 +437,18 @@ export function createWallMaterial() {
             float closed = h3 > 0.85 ? 0.46 : 0.1 + 0.16 * h3, edge = W * 0.5 - abs(w.x) - W * closed + 0.02 * sin(w.y * 3.0 + h2 * 9.0);
             blind = clamp(0.5 - edge / aa, 0.0, 1.0);
             cloth = mix(vec3(0.55, 0.53, 0.48), h2 > 0.5 ? vec3(0.16, 0.2, 0.27) : vec3(0.42, 0.33, 0.24), step(0.45, h3)) * (0.72 + 0.28 * sin(w.x * 62.0 + 2.0 * sin(w.x * 17.0 + h1 * 9.0)));
+          }
+          bool sheer = fFrameC.a > 0.5; // tinted curtain wall: no room behind
+          if (sheer) { bMirror = 1.0; inside = vec3(0.1, 0.13, 0.15) * (0.8 + 0.4 * h2); dayK = 0.6; }
+          else if (blind < 1.0 && frame < 1.0 && reveal < 1.0) {
+            float rw = bay * share, rh = max(storey - 0.2, 2.2), count = max(fFinish.y, 1.0);
+            int layer = int(fFinish.x + floor(h4 * count * 0.999));
+            vec3 ray = vec3(r.x / rw, r.y / rh, r.z / (ROOM_DEEP[layer] * max(rw, 3.4)));
+            vec2 from = clamp(vec2((w.x + (bi - first * share - (share - 1.0) * 0.5) * bay) / rw + 0.5, w.y / rh), 0.002, 0.998);
+            if (count > 1.5 && h3 > 0.5) { from.x = 1.0 - from.x; ray.x = -ray.x; }
+            inside = bRoom(layer, from, ray, log2(max(fw.x / rw, fw.y / rh) * ${ROOM_PX}.0 + 1e-6) + 2.6 * bMirror, step(aa, 0.022) * step(0.75, uEffects));
+            inside *= mix(vec3(1.0), vec3(0.9 + 0.25 * h2, 0.95, 1.15 - 0.3 * h2), 0.6);
+            dayK = (count < 1.5 ? 1.15 : 0.45 + 0.55 * h2 + 0.5 * isLit) * (1.0 - 0.62 * bMirror);
           }
           // Lamps from 2700 to 4000 K, now and then a cooler office; some rooms only have a reading light on.
           float tone = bHash(suite * 2.7 + seed + 6.6), level = bHash(suite * 3.3 + seed + 1.2);
@@ -423,7 +463,7 @@ export function createWallMaterial() {
           vec2 pid = floor(g / cell), pc = fract(g / cell) - 0.5;
           float b1 = bHash(pid + room * 3.1 + seed) - 0.5, b2 = bHash(pid * 1.7 + room * 2.3 + seed + 4.0) - 0.5;
           vec3 gn = normalize(N + (1.0 - 0.75 * fFrameC.a) * (T * (b1 * 0.035 + pc.x * (0.02 + 0.05 * b2)) + B * (b2 * 0.03 + pc.y * (0.015 + 0.05 * b1))
-            + (T * bNoise(w * 1.3 + room) + B * bNoise(w * 1.1 + room + 9.0) - 0.5 * (T + B)) * 0.02));
+            + (aa > uCoarse ? vec3(0.0) : T * bNoise(w * 1.3 + room) + B * bNoise(w * 1.1 + room + 9.0) - 0.5 * (T + B)) * 0.02));
 
           c2 = mix(pane, fc, frame);
           gl = (1.0 - frame) * fGlassC.a;
@@ -461,28 +501,34 @@ export function createWallMaterial() {
 }
 
 /** Roofs, mouldings, steps, doors and landmark sculpture. Colour alpha carries the MAT code. */
-export function createSolidMaterial() {
+export function createSolidMaterial({ coarse = false, bars = false } = {}) {
   const mat = new THREE.MeshStandardMaterial({ roughness: 0.9, metalness: 0, side: THREE.DoubleSide });
+  if (coarse) mat.defines.COARSE = '';
+  if (bars) mat.defines.BARS = ''; // on their own, because a shader that discards cannot skip hidden pixels
   mat.onBeforeCompile = (s) => {
     Object.assign(s.uniforms, uniforms);
-    s.vertexShader = `attribute vec4 aColor; varying vec3 vCol; flat varying float fCode; varying vec3 vPos; varying vec3 vN;\n${s.vertexShader}`
+    s.vertexShader = `attribute vec4 aColor; varying vec3 vCol; flat varying float fCode, fDark; varying vec3 vPos; varying vec3 vN;\n${s.vertexShader}`
       .replace('#include <begin_vertex>', `#include <begin_vertex>
-      vCol = pow(aColor.rgb, vec3(2.2)); fCode = floor(aColor.a * 255.0 + 0.5); vPos = position; vN = normal;`);
-    s.fragmentShader = `varying vec3 vCol; flat varying float fCode; varying vec3 vPos; varying vec3 vN;\n${SURFACES}\n${s.fragmentShader}`
+      vCol = pow(aColor.rgb, vec3(2.2)); fCode = floor(aColor.a * 255.0 + 0.5); fDark = step(21.5, fCode); if (fDark > 0.5) fCode = 11.0; vPos = (modelMatrix * vec4(position, 1.0)).xyz; vN = normal;`);
+    s.fragmentShader = `varying vec3 vCol; flat varying float fCode, fDark; varying vec3 vPos; varying vec3 vN;\n${SURFACES}\n${s.fragmentShader}`
       .replace('#include <map_fragment>', `
       float bGlass = 0.0, bMirror = 0.0, bSun = 1.0;
       vec3 bGlow = vec3(0.0), bN = normalize(vN), bTn, bTilt = vec3(0.0);
       vec3 bT = abs(bN.y) > 0.96 ? vec3(1, 0, 0) : normalize(vec3(bN.z, 0, -bN.x)), bB = cross(bN, bT);
       vec2 bUv = vec2(dot(vPos, bT), dot(vPos, bB));
-      if (fCode > 20.5) { // one quad stands for a whole row of bars
+      #ifdef BARS
+      { // one quad stands for a whole row of bars
         float w = fwidth(bUv.x) / 0.13;
         if (w < 0.7 ? fract(bUv.x / 0.13) > 0.17 + 0.3 * w : bHash(gl_FragCoord.xy) > 0.36) discard;
       }
+      #endif
       vec3 bCol = vCol * bSurface(fCode, bUv, dFdx(bUv), dFdy(bUv), vCol, bTn);
       if (fCode > 10.5 && fCode < 11.5) {
         bGlass = 1.0;
-        bGlow = uNight * vec3(0.07, 0.04, 0.017) * step(0.5, bHash(floor(bUv / 3.0)));
-      } else if (fCode > 11.5 && fCode < 12.5) {
+        bGlow = uNight * (1.0 - fDark) * vec3(0.07, 0.04, 0.017) * step(0.5, bHash(floor(bUv / 3.0)));
+      }
+      #ifndef COARSE
+      else if (fCode > 11.5 && fCode < 12.5) {
         bCol *= 0.8 + 0.4 * bNoise(bUv * vec2(60.0, 3.0));
       } else if (fCode > 14.5 && fCode < 15.5) {
         bGlow = vCol * (0.25 + 1.2 * uNight);
@@ -499,13 +545,19 @@ export function createSolidMaterial() {
         float m = abs(fract(bUv.x / 0.42) - 0.5) * 0.42, w = fwidth(bUv.x);
         bCol *= 1.0 - 0.35 * clamp((0.022 - m) / w + 0.5, 0.0, 1.0) * min(1.0, 0.04 / w);
       }
+      #else
+      if (fCode > 14.5 && fCode < 15.5) bGlow = vCol * (0.25 + 1.2 * uNight);
+      if (fCode > 16.5 && fCode < 17.5) bCol *= 0.97;
+      #endif
       bCol = mix(bCol, vec3(0.86, 0.9, 0.95), uSnow * smoothstep(0.35, 0.75, bN.y));
       diffuseColor.rgb = bCol;`)
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = mix(bRoughness(fCode), 0.9, uSnow * step(0.5, bN.y));')
       .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = bMetal(fCode);')
       .replace('#include <normal_fragment_maps>', `
+      #ifndef COARSE
       if (fCode < 8.5 || fCode > 19.5) normal = normalize((viewMatrix * vec4(bT * bTn.x + bB * bTn.y + bN * max(bTn.z, 0.2), 0.0)).xyz) * faceDirection;
-      else if (fCode > 17.5 && fCode < 18.5) normal = normalize(normal + (viewMatrix * vec4(bTilt, 0.0)).xyz);`)
+      else if (fCode > 17.5 && fCode < 18.5) normal = normalize(normal + (viewMatrix * vec4(bTilt, 0.0)).xyz);
+      #endif`)
       .replace('#include <lights_physical_fragment>', GLASS_SPECULAR)
       .replace('#include <lights_fragment_begin>', lights())
       .replace('#include <lights_fragment_maps>', ACROSS('vPos.xz'))
@@ -518,10 +570,22 @@ export function createSolidMaterial() {
 
 const TEXELS = 10;
 const rows = [], rowIndex = new Map();
-const lin = (hex) => [1, 3, 5].map((i) => (parseInt(hex.slice(i, i + 2), 16) / 255) ** 2.2);
+const linear = new Map();
+const lin = (hex) => {
+  if (!linear.has(hex)) linear.set(hex, [1, 3, 5].map((i) => (parseInt(hex.slice(i, i + 2), 16) / 255) ** 2.2));
+  return linear.get(hex);
+};
+const known = new WeakMap(); // rows already looked up for these very objects
 
 /** Row number of a façade: `spec` gives the materials, `p` the window pattern. */
 export function styleRow(spec, p) {
+  let rowsOf = known.get(spec);
+  if (!rowsOf) known.set(spec, rowsOf = new Map());
+  let i = rowsOf.get(p);
+  if (i === undefined) rowsOf.set(p, i = findRow(spec, p));
+  return i;
+}
+function findRow(spec, p) {
   const span = p.span === 'trim' ? spec.trim : p.span === 'wall' || !p.span ? spec.wall : p.span;
   const data = [
     (p.w ?? 0) / 2, p.sill ?? 0.9, (p.sill ?? 0.9) + (p.h ?? 0), p.depth ?? 0.15,
@@ -555,9 +619,10 @@ export function finishStyles() {
   uniforms.uMasonryN.value = placeholder(128, 128, 255);
   uniforms.uRooms.value = new THREE.DataArrayTexture(new Uint8Array(4 * ROOMS.length).fill(90), 1, 1, ROOMS.length);
   uniforms.uRooms.value.needsUpdate = true;
-  loadRooms().then((t2) => { uniforms.uRooms.value = t2; });
-  loadLayers('', 1024, true).then((t2) => { uniforms.uMasonry.value = t2; });
-  loadLayers('_n', 512, false).then((t2) => { uniforms.uMasonryN.value = t2; });
+  loadPictures();
+  onQualityChange(loadPictures); // only ever to larger ones
+  const effects = () => { uniforms.uEffects.value = quality.effects; uniforms.uCoarse.value = 0.2 + 0.3 * quality.detail; };
+  effects(); onQualityChange(effects);
 }
 
 // Window patterns. Sizes are metres: w × h is the opening, `panel` the width of a multi-storey

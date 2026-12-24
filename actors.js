@@ -1,7 +1,9 @@
 import * as THREE from './vendor/three.module.js';
 import { decksAt, groundAt, riverLevel, terrainGrid } from './terrain.js';
+import { CAR_LEVELS, castMore, mapLevel } from './cars.js';
+import { quality } from './quality.js';
 import { ROAD_Y } from './streets.js';
-import { createCrowd } from './crowd.js';
+import { createCrowd, crowdPlan, packLine, unpackLine } from './crowd.js';
 import { cyclists, now as clock, readClock, roadUsers, watchTraffic } from './traffic.js';
 import { SURROUNDINGS, clearMaterial, loadVehicles, solidMaterial, vehicleUniforms } from './vehicles.js';
 
@@ -68,6 +70,14 @@ export function makeRoute(points, { river = false, round = 2, step = 2, lift = 0
   const s = [0];
   for (let i = 1; i < pts.length; i++) s.push(s[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
   return { pts, y, s, total: s.at(-1) || 1 };
+}
+
+// Finding the levels of every line takes a second, so build_crowd.py keeps the answers, in the order they are asked for.
+const baked = await crowdPlan, lines = [];
+function line(points, options) {
+  const kept = baked?.lines[lines.length], sh = kept ? unpackLine(kept) : makeRoute(points, options);
+  lines.push(sh);
+  return sh;
 }
 
 export function sampleRoute(sh, dist, out = [0, 0, 0]) {
@@ -149,6 +159,7 @@ class Parts {
     const g = new THREE.BufferGeometry();
     for (const [name, size] of [['position', 3], ['normal', 3], ['color', 3], ['finish', 4], ['wheel', 3]]) g.setAttribute(name, new THREE.Float32BufferAttribute(this[name], size));
     g.userData.clear = this.panes?.build();
+    g.userData.shell = this.shell; g.userData.above = this.above;
     return g;
   }
 }
@@ -228,7 +239,9 @@ function coach({ L, W, H, floor, belt, head, skirt, bandColor, stripe, axles = [
   }
   for (const [x0, x1, wide, tall, hex] of roofGear) P.box(x0, x1, H - 0.05, H + tall, -wide / 2, wide / 2, hex ?? '#d9dcde', CABIN);
   P.box(-h + 0.1, h - 0.1, kneel, floor + 0.05, -w * 0.82, w * 0.82, '#121314', RUBBER);
+  P.above = P.position.length / 3; // from the air, no wheels either
   for (const x of axles) P.wheelPair(x, wheel, w + 0.005, 0.3, '#8e9194');
+  P.shell = P.position.length / 3; // what follows cannot be made out from far away
   // Inside: floor, lit ceiling, poles, seats and some passengers, seen through the windows
   const back = -h + (gangRear ? 0.1 : 0.7), front = h - (gangFront ? 0.1 : 1.9);
   P.box(-h + 0.3, h - 0.4, floor + 0.3, floor + 0.34, -w + 0.06, w - 0.06, '#34373a', INSIDE);
@@ -262,7 +275,7 @@ const RAIL = { W: 2.65, H: 3.62, floor: 0.4, belt: 1.5, head: 2.72, skirt: '#0b4
 const PIECES = {
   bus: () => coach({ ...BUS, L: 12.2, axles: [-3.4, 3.55], doors: [[5.35, 1.0, [1]], [-0.4, 1.2, [1]]], roofGear: [[-5.4, -2.6, 1.7, 0.26], [1.2, 2.2, 1.2, 0.12]] }).build(),
   metroBus: () => coach({ ...BUS, L: 12.2, skirt: '#0b3f86', stripe: '#f7c600', bandColor: '#0b3f86', axles: [-3.4, 3.55], doors: [[5.35, 1.0, [1]], [-0.4, 1.2, [1]]], roofGear: [[-5.4, -2.6, 1.7, 0.26], [1.2, 2.2, 1.2, 0.12]] }).build(),
-  stepVan, bike: bicycle, scooter, cart,
+  stepVan, bike: () => bicycle(false), bikeFar: () => bicycle(true), scooter, cart,
   busFront: () => coach({ ...BUS, L: 10.2, axles: [-3.1, 2.5], doors: [[4.3, 1.0, [1]], [-0.6, 1.2, [1]]], gangRear: true, roofGear: [[-1.8, 0.6, 1.7, 0.26]] }).build(),
   busRear: () => coach({ ...BUS, L: 7.4, axles: [-1.2], doors: [[1.8, 1.2, [1]]], gangFront: true, roofGear: [[-3.2, -1, 1.7, 0.28]] }).build(),
   railCab: () => {
@@ -274,6 +287,7 @@ const PIECES = {
   railMid: () => {
     const P = coach({ ...RAIL, L: 5.4, gangFront: true, gangRear: true, roofGear: [[-1.9, 1.9, 1.9, 0.3, '#c9cdd0']] });
     for (const x of [-0.9, 0.9]) P.wheelPair(x, 0.33, 0.9, 0.12, '#5b5e60', 0);
+    P.shell = P.above = undefined; // the arm on the roof below shows from afar
     // Pantograph folded up to the wire
     const arm = (a, b) => { const d = b.clone().sub(a), L = d.length(); P.add(new THREE.BoxGeometry(0.05, L, 0.05).applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.normalize())).translate((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2), '#3b3e41', METAL); };
     P.pair((s) => { arm(new THREE.Vector3(-0.9, 3.95, s * 0.5), new THREE.Vector3(0.35, 4.7, s * 0.3)); arm(new THREE.Vector3(0.35, 4.7, s * 0.3), new THREE.Vector3(-0.5, 5.4, s * 0.25)); });
@@ -283,10 +297,11 @@ const PIECES = {
   riverboat: () => boat('riverboat'), launch: () => boat('launch'), shell: () => boat('shell')
 };
 
-const tube = (P, a, b, r, hex, finish = PAINT, sides = 8) => {
+const pipe = (P, a, b, r, hex, finish = PAINT, sides = 8) => {
   const A = new THREE.Vector3(...a), d = new THREE.Vector3(...b).sub(A), L = d.length();
   P.add(new THREE.CylinderGeometry(r, r, L, sides, 1, true).applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.clone().normalize())).translate(A.x + d.x * 0.5, A.y + d.y * 0.5, A.z + d.z * 0.5), hex, finish);
 };
+const tube = pipe;
 
 /** A parcel company's walk-in van: tall box, short nose, big flat windscreen. */
 function stepVan() {
@@ -315,11 +330,13 @@ function stepVan() {
   P.box(-3.615, -3.59, 0.75, 2.62, -0.8, 0.8, '#d6d8d8', PAINT); for (let y = 0.95; y < 2.6; y += 0.24) P.box(-3.622, -3.61, y, y + 0.02, -0.78, 0.78, '#8f9294', TRIM);
   P.box(-3.63, -3.61, 0.78, 0.9, -0.2, 0.2, '#c9d0d8', TRIM);
   P.box(-3.4, 3.2, 0.28, 0.56, -0.8, 0.8, '#0d0e0f', RUBBER);
+  P.above = P.position.length / 3;
   P.wheelPair(-2.15, 0.43, 1.1, 0.27, '#d9dbdb'); P.wheelPair(2.2, 0.43, 1.1, 0.24, '#d9dbdb');
   return P.build();
 }
 
-const spokes = (P, x, r, z = 0) => { // a bicycle wheel
+const spokes = (P, x, r, far, z = 0) => { // a bicycle wheel
+  if (far) { P.add(new THREE.TorusGeometry(r - 0.022, 0.02, 3, 12).translate(x, r, z), '#1d1d1f', RUBBER); return; }
   P.spin = [x, r, r];
   P.add(new THREE.TorusGeometry(r - 0.018, 0.017, 7, 36).translate(x, r, z), '#141415', RUBBER);
   P.add(new THREE.TorusGeometry(r - 0.043, 0.010, 5, 36).translate(x, r, z), '#a9acae', METAL);
@@ -329,20 +346,20 @@ const spokes = (P, x, r, z = 0) => { // a bicycle wheel
 };
 
 /** Saddle at 0.94 m, cranks 17 cm about (-0.07, 0.28), one turn of them for 5 m of road: people.json's "cycle" fits this. */
-function bicycle() {
-  const P = new Parts(), hex = '#ffffff', bb = [-0.07, 0.28, 0], seat = [-0.21, 0.76, 0], head = [0.33, 0.86, 0], low = [0.37, 0.70, 0], rear = [-0.51, 0.34], front = [0.53, 0.34];
-  spokes(P, ...rear); spokes(P, ...front);
+function bicycle(far) {
+  const P = new Parts(), tube = far ? (P_, a, b, r, colour, finish) => r > 0.0075 && pipe(P_, a, b, r, colour, finish, 3) : pipe, hex = '#ffffff', bb = [-0.07, 0.28, 0], seat = [-0.21, 0.76, 0], head = [0.33, 0.86, 0], low = [0.37, 0.70, 0], rear = [-0.51, 0.34], front = [0.53, 0.34];
+  spokes(P, ...rear, far); spokes(P, ...front, far);
   tube(P, bb, seat, 0.016, hex); tube(P, bb, low, 0.019, hex); tube(P, seat, head, 0.016, hex); tube(P, low, [0.32, 0.92, 0], 0.02, hex);
   P.pair((s) => { tube(P, [...rear, s * 0.055], [-0.07, 0.28, s * 0.035], 0.009, hex); tube(P, [...rear, s * 0.055], [-0.20, 0.74, s * 0.02], 0.008, hex); tube(P, [...front, s * 0.05], [0.385, 0.67, s * 0.045], 0.011, hex); });
   tube(P, seat, [-0.245, 0.89, 0], 0.013, '#26282a', METAL);
-  P.add(new THREE.SphereGeometry(1, 14, 8).scale(0.15, 0.03, 0.075).translate(-0.27, 0.915, 0), '#121314', RUBBER); P.add(new THREE.SphereGeometry(1, 10, 6).scale(0.12, 0.022, 0.028).translate(-0.14, 0.918, 0), '#121314', RUBBER);
+  P.add(new THREE.SphereGeometry(1, far ? 6 : 14, far ? 3 : 8).scale(0.15, 0.03, 0.075).translate(-0.27, 0.915, 0), '#121314', RUBBER); if (!far) P.add(new THREE.SphereGeometry(1, 10, 6).scale(0.12, 0.022, 0.028).translate(-0.14, 0.918, 0), '#121314', RUBBER);
   tube(P, [0.32, 0.92, 0], [0.31, 1.0, 0], 0.014, '#26282a', METAL); tube(P, [0.31, 1.0, 0], [0.37, 1.02, 0], 0.014, '#26282a', METAL);
   P.pair((s) => { tube(P, [0.37, 1.02, 0], [0.35, 1.04, s * 0.17], 0.012, '#26282a', METAL); tube(P, [0.35, 1.04, s * 0.17], [0.29, 1.035, s * 0.29], 0.014, '#121314', RUBBER); tube(P, [0.35, 1.03, s * 0.2], [0.36, 0.99, s * 0.27], 0.005, '#26282a', METAL, 4); });
   P.box(0.385, 0.42, 0.93, 0.98, -0.025, 0.025, '#f4f6f6', LAMP); P.box(-0.31, -0.285, 0.8, 0.84, -0.02, 0.02, '#96120f', LAMP);
   tube(P, [-0.51, 0.36, 0.05], [-0.07, 0.36, 0.05], 0.004, '#3a3c3e', METAL, 4); tube(P, [-0.51, 0.31, 0.05], [-0.07, 0.19, 0.05], 0.004, '#3a3c3e', METAL, 4);
   P.spin = [-0.07, 0.28, 5 / (Math.PI * 2)];
-  P.add(new THREE.TorusGeometry(0.085, 0.006, 4, 24).translate(-0.07, 0.28, 0.05), '#6b6e70', METAL);
-  P.pair((s) => { tube(P, [-0.07, 0.28, s * 0.075], [-0.07, 0.28 + s * 0.17, s * 0.085], 0.010, '#77797b', METAL, 6); P.box(-0.115, -0.025, 0.28 + s * 0.17 - 0.012, 0.28 + s * 0.17 + 0.012, s * 0.135 - 0.05, s * 0.135 + 0.05, '#1a1b1d', RUBBER); });
+  if (!far) P.add(new THREE.TorusGeometry(0.085, 0.006, 4, 24).translate(-0.07, 0.28, 0.05), '#6b6e70', METAL);
+  if (!far) P.pair((s) => { tube(P, [-0.07, 0.28, s * 0.075], [-0.07, 0.28 + s * 0.17, s * 0.085], 0.010, '#77797b', METAL, 6); P.box(-0.115, -0.025, 0.28 + s * 0.17 - 0.012, 0.28 + s * 0.17 + 0.012, s * 0.135 - 0.05, s * 0.135 + 0.05, '#1a1b1d', RUBBER); });
   P.spin = [0, 0];
   return P.build();
 }
@@ -438,7 +455,7 @@ function vehicleMaterial(glass = false) {
     Object.assign(s.uniforms, actorUniforms);
     s.vertexShader = `attribute vec4 finish; attribute vec3 wheel; varying vec4 vFinish;
       #ifdef USE_INSTANCING
-      attribute float roll;
+      attribute vec2 roll;
       #endif
       ${s.vertexShader}`
       .replace('#include <color_vertex>', `vColor = color; vFinish = finish;
@@ -447,9 +464,9 @@ function vehicleMaterial(glass = false) {
         #endif`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>
         #ifdef USE_INSTANCING
-        if (wheel.y > 0.0) { vec2 q = position.xy - wheel.xy; float c = cos(roll / wheel.z), n = sin(roll / wheel.z); transformed.xy = wheel.xy + vec2(c * q.x + n * q.y, c * q.y - n * q.x); }
+        if (wheel.y > 0.0) { vec2 q = position.xy - wheel.xy; float c = cos(roll.x / wheel.z), n = sin(roll.x / wheel.z); transformed.xy = wheel.xy + vec2(c * q.x + n * q.y, c * q.y - n * q.x); }
         else if (wheel.y < 0.0) { // an oar: swings about its rowlock, one stroke every 9 m, and lifts on the way back
-          float side = wheel.y > -1.5 ? 1.0 : -1.0, t = fract(roll / 9.0), k = 0.5 - 0.5 * cos(6.2832 * t), a = 0.85 - 1.4 * k, out_ = position.z * side - 0.8;
+          float side = wheel.y > -1.5 ? 1.0 : -1.0, t = fract(roll.x / 9.0), k = 0.5 - 0.5 * cos(6.2832 * t), a = 0.85 - 1.4 * k, out_ = position.z * side - 0.8;
           transformed.x = position.x + out_ * sin(a); transformed.z = side * (0.8 + out_ * cos(a)) + (position.x - wheel.x) * sin(a) * -side;
           transformed.y += out_ * (t < 0.5 ? -0.17 : -0.17 + 0.2 * sin(6.2832 * (t - 0.5)));
         }
@@ -528,7 +545,7 @@ function buildFleet(data, stops) {
   for (const r of data.transitRoutes ?? []) {
     if (!r.points || r.points.length < 2) continue;
     if (r.type === 'traffic') continue; // traffic.json has these
-    const sh = makeRoute(r.points, r.type === 'light_rail' ? { round: 6, vehicle: true } : { round: 3, lift: ROAD_Y, vehicle: true });
+    const sh = line(r.points, r.type === 'light_rail' ? { round: 6, vehicle: true } : { round: 3, lift: ROAD_Y, vehicle: true });
     if (sh.total < 50) continue;
     if (r.type === 'light_rail') {
       const west = r.id.endsWith('wb');
@@ -545,7 +562,7 @@ function buildFleet(data, stops) {
       const route = r.id.slice(4), isArtic = route === '121';
       const color = { 121: '#7A0019', 122: '#9e1b24' }[route] ?? '#b83728';
       const K = { ...(isArtic ? kit.artic : kit.bus), r: { name: route, long: r.name.replace(/^Route \d+ /, ''), color } };
-      const count = isArtic ? 5 : 3, back = r.returnPoints?.length > 1 ? makeRoute(r.returnPoints, { round: 3, lift: ROAD_Y, vehicle: true }) : null;
+      const count = isArtic ? 5 : 3, back = r.returnPoints?.length > 1 ? line(r.returnPoints, { round: 3, lift: ROAD_Y, vehicle: true }) : null;
       for (const way of [sh, back]) if (way) way.halts = dwell(way, (s) => s.routes.includes(route));
       for (let i = 0; i < count; i++) {
         const inbound = back && i % 2 === 1, trip = inbound ? back : sh;
@@ -559,8 +576,8 @@ function buildFleet(data, stops) {
       }
     }
   }
-  fleet.push(...roadUsers(kit, makeRoute, ROAD_Y));
-  const river = makeRoute(RIVER, { river: true, round: 12 });
+  fleet.push(...roadUsers(kit, line, ROAD_Y));
+  const river = line(RIVER, { river: true, round: 12 });
   for (const b of BOATS) {
     fleet.push({
       id: b.id, kind: 'boat', subKind: b.long, dest: b.dest, K: { ...kit[b.kind], r: { name: b.name, long: b.long, color: '#2b5b75' } },
@@ -582,7 +599,9 @@ const signalAt = (light, now) => (Math.floor(now / 500) / 2 + light.junction * 1
 /** Where a route meets signals that face its traffic: distances of the stop lines, for travel in one direction. */
 function stopLines(sh, junctions, sign) {
   const out = [];
+  const box = (sh.box ??= sh.pts.reduce((b, [x, z]) => [Math.min(b[0], x), Math.max(b[1], x), Math.min(b[2], z), Math.max(b[3], z)], [1e9, -1e9, 1e9, -1e9]));
   for (const { x, z, poles, id } of junctions) {
+    if (x < box[0] - 15 || x > box[1] + 15 || z < box[2] - 15 || z > box[3] + 15) continue;
     let best = 15, i = -1;
     sh.pts.forEach(([px, pz], k) => { const d = Math.hypot(px - x, pz - z); if (d < best) { best = d; i = k; } });
     if (i < 0) continue;
@@ -670,17 +689,19 @@ function advance(v, dt, now) {
 /** The fleet and the crowd, drawn in both the map and street view. */
 export function createActors(data, layers, stops) {
   const group = new THREE.Group();
-  const fleet = start(buildFleet(data, stops)), bikes = start(cyclists(kit, makeRoute)), moving = [...fleet, ...bikes], material = vehicleMaterial(), glass = vehicleMaterial(true), geometries = {};
+  const fleet = start(buildFleet(data, stops)), bikes = start(cyclists(kit, line)), moving = [...fleet, ...bikes], material = vehicleMaterial(), glass = vehicleMaterial(true), geometries = {};
   const geometry = (name) => (geometries[name] ??= PIECES[name]());
   const far = new THREE.Sphere(new THREE.Vector3(), 1e5); // picking must not rely on where things were at first
   const meshes = [];
   fitSignals(moving).catch(() => {});
 
-  const instanced = (g, mat, room, solid, quiet) => {
+  const instanced = (g, mat, room, solid, quiet, twin) => {
     const mesh = new THREE.InstancedMesh(g, mat, room);
     mesh.setColorAt(0, COATS[0]);
-    mesh.roll = new THREE.InstancedBufferAttribute(new Float32Array(room), 1);
-    g.setAttribute('roll', mesh.roll);
+    // Place, colour, metres rolled and brake lights travel in one buffer, which spares the graphics card three uploads
+    // in four; the glass of a car reads that of its body. Picking still looks at the mesh's own list of places.
+    const load = (mesh.load = twin?.load ?? new THREE.InstancedInterleavedBuffer(new Float32Array(room * 21), 21).setUsage(THREE.DynamicDrawUsage));
+    for (const [name, size, at] of [['instanceMatrix', 16, 0], ['instanceColor', 3, 16], ['roll', 2, 19]]) g.setAttribute(name, new THREE.InterleavedBufferAttribute(load, size, at));
     Object.assign(mesh, { frustumCulled: false, castShadow: solid, receiveShadow: true, renderOrder: solid ? 0 : 3, boundingSphere: far });
     mesh.userData.vehicles = [];
     if (solid && !quiet) meshes.push(mesh);
@@ -688,34 +709,51 @@ export function createActors(data, layers, stops) {
     return mesh;
   };
 
+  const stow = (mesh, n, colour, roll, brake) => { const { array } = mesh.load; m4.toArray(array, n * 21); colour.toArray(array, n * 21 + 16); array[n * 21 + 19] = roll; array[n * 21 + 20] = brake; };
+  const send = ({ load }, n) => { load.clearUpdateRanges(); load.addUpdateRange(0, n * 21); load.needsUpdate = true; };
+
   // Buses, trains and boats: one mesh for each kind of piece, with its glass
   const slots = new Map();
   for (const v of moving) if (!v.K.model) v.K.pieces.forEach(([name, , back], i) => { if (!slots.has(name)) slots.set(name, []); slots.get(name).push([v, i, back]); });
   const pieces = [];
   for (const [name, list] of slots) {
-    for (const [g, mat] of [[geometry(name), material], [geometry(name).userData.clear, glass]]) {
-      if (!g) continue;
-      const mesh = instanced(g.clone(), mat, list.length, mat === material, list[0][0].kind === 'bike');
-      mesh.userData.list = list; mesh.userData.vehicles = [];
-      mesh.userData.small = list[0][0].kind === 'bike';
-      if (list[0][0].kind === 'boat') mesh.castShadow = false; // it would fall on the river bed, not the surface
+    const shape = geometry(name), small = list[0][0].kind === 'bike', boat = list[0][0].kind === 'boat';
+    // From a distance: a bicycle without spokes, a bus without its passengers
+    const plain = small ? PIECES[`${name}Far`] && geometry(`${name}Far`) : (shape.userData.shell || shape.userData.above) && shape;
+    const add = (g, mat, more) => {
+      const own = new THREE.BufferGeometry(), mesh = (Object.assign(own.attributes, g.attributes), instanced(own, mat, list.length, mat === material, small));
+      Object.assign(mesh.userData, { list, small, vehicles: [], from: 0, to: Infinity, ...more });
+      if (boat) mesh.castShadow = false; // it would fall on the river bed, not the surface
       pieces.push(mesh);
-    }
+      return mesh;
+    };
+    add(shape, material, plain ? { to: small ? 22 : 60 } : {});
+    if (plain) add(plain, material, { from: small ? 22 : 60, plain: plain.userData });
+    if (shape.userData.clear) add(shape.userData.clear, glass);
   }
 
-  // Cars: shared models at three levels of detail
+  // Cars: shared models at five levels of detail
   const carSolid = solidMaterial(true), carClear = clearMaterial(true), cars = fleet.filter((v) => v.K.model), models = {};
   const rolling = (g, axles, R) => {
     const out = new THREE.BufferGeometry(), wheel = g.attributes.surface, axle = new Float32Array(wheel.count * 2);
     for (const [k, a] of Object.entries(g.attributes)) out.setAttribute(k, a);
-    for (let i = 0; i < wheel.count; i++) if (wheel.getY(i) > 0) { axle[i * 2] = axles[wheel.getY(i) - 1]; axle[i * 2 + 1] = R; }
+    for (let i = 0; i < wheel.count; i++) { const which = wheel.array[i * wheel.itemSize + 1]; if (which) { axle[i * 2] = axles[which - 1]; axle[i * 2 + 1] = R; } }
     out.setAttribute('axle', new THREE.BufferAttribute(axle, 2));
     return out.setIndex(g.index);
   };
-  loadVehicles().then((library) => {
+  const rolledOut = loadVehicles().then((library) => {
     for (const type of new Set(cars.map((v) => v.K.model))) {
       const c = library[type], room = cars.filter((v) => v.K.model === type).length;
-      models[type] = c.lods.map((lod) => [[lod.solid, carSolid], [lod.clear, carClear]].filter(([g]) => g).map(([g, mat]) => { const m = instanced(rolling(g, c.axles, c.R), mat, room, mat === carSolid); m.count = 0; return m; }));
+      let body = null;
+      models[type] = c.lods.map((lod) => (body = null, [[lod.solid, carSolid], [lod.clear, carClear]].filter(([g]) => g).map(([g, mat]) => {
+        const m = instanced(rolling(g, c.axles, c.R), mat, room, mat === carSolid, false, body);
+        body = m;
+        m.count = 0;
+        // The nearest cars throw the shadow of a plainer model; it lists them after those it shows.
+        m.castShadow = mat === carSolid && g !== c.lods[0].solid && g !== c.lods[1].solid;
+        castMore(m);
+        return m;
+      })));
     }
   });
 
@@ -725,7 +763,7 @@ export function createActors(data, layers, stops) {
   const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(0, 0, 0, 'YZX'), one = new THREE.Vector3(1, 1, 1), v3 = new THREE.Vector3();
   let beat = 0;
   const shown = (v) => (v.kind === 'transit' ? layers.transit : v.kind === 'boat' ? layers.boats : layers.cars);
-  const viewer = { x: 1e9, y: 0, z: 0, on: false }, look = new THREE.Vector3(), seen = new THREE.Vector3(1e9, 0, 0), white = COATS[0];
+  const viewer = { x: 1e9, y: 0, z: 0, on: false }, frustum = new THREE.Frustum(), ball = new THREE.Sphere(), seen = new THREE.Vector3(1e9, 0, 0), white = COATS[0];
   for (const v of moving) if (v.coat) v.coat = new THREE.Color(v.coat);
   let hour = null, weather = null, settle = 0;
   function update(view) {
@@ -736,7 +774,8 @@ export function createActors(data, layers, stops) {
     seen.copy(eye); hour = clock.hour; weather = clock.weather;
     Object.assign(viewer, { x: eye.x, y: eye.y, z: eye.z, on: walking });
     if (beat++ % 6 === 0) watchTraffic(moving, crowd.inRoad, viewer);
-    view.camera.getWorldDirection(look);
+    view.camera.updateMatrixWorld();
+    frustum.setFromProjectionMatrix(m4.multiplyMatrices(view.camera.projectionMatrix, view.camera.matrixWorldInverse));
     for (const v of moving) {
       const at = v.worldPos, d = at ? Math.hypot(at[0] - eye.x, at[2] - eye.z) : 1e9;
       // Come and go only where nobody is looking, except when the scene has just changed
@@ -755,40 +794,52 @@ export function createActors(data, layers, stops) {
       if (settle > 0 && v.gap < -0.8) v.ghost = true; // traffic far away is only roughly kept apart
       if (v.ghost && v.gap > -0.3 && Math.hypot(v.worldPos[0] - eye.x, v.worldPos[2] - eye.z) > 22) v.ghost = false;
       v.visible = shown(v) && !v.ghost;
-      const dx = v.worldPos[0] - eye.x, dz = v.worldPos[2] - eye.z;
-      v.drawn = v.visible && (!walking || (d < (v.kind === 'bike' ? 260 : 900) && (d < 45 || dx * look.x + dz * look.z > -v.K.L)));
+      ball.center.set(...v.worldPos); ball.radius = v.K.L / 2 + 3;
+      v.drawn = v.visible && (!walking || d < (v.kind === 'bike' ? 260 : 900) * quality.reach) && ((walking && d < 40 + v.K.L / 2) || frustum.intersectsSphere(ball)); // near ones throw shadows into the picture
     }
     for (const mesh of pieces) {
-      const { list, vehicles, small } = mesh.userData;
+      const { list, vehicles, small, from, to } = mesh.userData, near = from * quality.detail, end = to * quality.detail;
+      if (mesh.userData.plain) mesh.geometry.setDrawRange(0, (walking ? mesh.userData.plain.shell : mesh.userData.plain.above) ?? Infinity);
+      const wanted = walking ? null : pxPerMetre > 9 ? from === 0 : from > 0 || to === Infinity;
       let k = 0;
       vehicles.length = 0;
       if (!small || walking || pxPerMetre > 3) for (const entry of list) {
         const [v, i, turned] = entry;
         if (!v.visible || !v.drawn) continue;
         const { p, yaw, pitch } = v.pose[i];
+        if (walking) { const d = Math.hypot(p[0] - eye.x, p[2] - eye.z); if (d < near || d >= end) continue; } else if (!wanted) continue;
         q.setFromEuler(e.set(0, yaw + (turned ? Math.PI : 0), turned ? -pitch : pitch));
         mesh.setMatrixAt(k, m4.compose(v3.set(p[0], p[1], p[2]), q, one));
-        mesh.setColorAt(k, v.coat ?? white);
-        mesh.roll.array[k] = turned ? -v.roll : v.roll;
+        stow(mesh, k, v.coat ?? white, turned ? -v.roll : v.roll, 0);
         vehicles.push(entry); k++;
       }
       mesh.count = k; mesh.visible = k > 0;
-      if (k) mesh.instanceMatrix.needsUpdate = mesh.instanceColor.needsUpdate = mesh.roll.needsUpdate = true;
+      if (k) send(mesh, k);
     }
     for (const levels of Object.values(models)) for (const pair of levels) for (const m of pair) { m.count = 0; m.userData.vehicles.length = 0; }
+    const put = (m, v) => {
+      const n = m.count++;
+      m.setMatrixAt(n, m4);
+      stow(m, n, v.paint, v.roll, v.brake);
+      m.userData.vehicles.push([v, 0]);
+    };
+    const near = [];
     for (const v of cars) {
       if (!v.visible || !v.drawn || !models[v.K.model]) continue;
-      const { p, yaw, pitch } = v.pose[0], d = Math.hypot(p[0] - eye.x, p[2] - eye.z), level = walking ? (d < 9 ? 0 : d < 38 ? 1 : 2) : pxPerMetre > 7 ? 1 : 2;
+      const { p, yaw, pitch } = v.pose[0], d = Math.hypot(p[0] - eye.x, p[2] - eye.z);
+      let level = walking ? 0 : mapLevel(pxPerMetre);
+      if (walking) while (level < 4 && d >= CAR_LEVELS[level] * (level ? quality.detail : 1)) level++;
       m4.compose(v3.set(p[0], p[1], p[2]), q.setFromEuler(e.set(0, yaw, pitch)), one);
-      for (const m of models[v.K.model][level]) {
-        const n = m.count++;
-        m.setMatrixAt(n, m4);
-        m.setColorAt(n, v.paint);
-        m.roll.array[n] = v.roll;
-        m.userData.vehicles.push([v, 0]);
-      }
+      for (const m of models[v.K.model][level]) put(m, v);
+      if (level < 2) near.push(v, m4.clone());
     }
-    for (const levels of Object.values(models)) for (const pair of levels) for (const m of pair) { m.visible = m.count > 0; if (m.count) m.instanceMatrix.needsUpdate = m.instanceColor.needsUpdate = m.roll.needsUpdate = true; }
+    for (const levels of Object.values(models)) for (const pair of levels) for (const m of pair) m.userData.seen = m.count;
+    for (let i = 0; i < near.length; i += 2) { m4.copy(near[i + 1]); put(models[near[i].K.model][2][0], near[i]); }
+    for (const levels of Object.values(models)) for (const pair of levels) for (const m of pair) {
+      const n = m.count;
+      m.visible = n > 0;
+      if (n && m === pair[0]) send(m, n);
+    }
     crowd.update(view, layers.people);
   }
 
@@ -796,9 +847,11 @@ export function createActors(data, layers, stops) {
   const model = (v) => {
     const out = new THREE.Group();
     const add = (g, mat, offset, back) => {
-      const copy = mat.clone(), mesh = new THREE.InstancedMesh(g.clone(), copy, 1);
+      const copy = mat.clone(), own = new THREE.BufferGeometry(), mesh = new THREE.InstancedMesh(own, copy, 1);
+      for (const [k, a] of Object.entries(g.attributes)) if (!/^instance|^roll/.test(k)) own.setAttribute(k, a);
+      own.setIndex(g.index);
       copy.onBeforeCompile = mat.onBeforeCompile; copy.customProgramCacheKey = mat.customProgramCacheKey;
-      mesh.geometry.setAttribute('roll', new THREE.InstancedBufferAttribute(new Float32Array(1), 1));
+      mesh.geometry.setAttribute('roll', new THREE.InstancedBufferAttribute(new Float32Array(2), 2));
       mesh.setMatrixAt(0, new THREE.Matrix4().makeRotationY(back ? Math.PI : 0).setPosition(offset, 0, 0));
       mesh.setColorAt(0, v.paint ?? v.coat ?? COATS[0]);
       out.add(mesh);
@@ -810,7 +863,9 @@ export function createActors(data, layers, stops) {
     return { group: out, size: box.getSize(new THREE.Vector3()) };
   };
   return {
-    group, fleet, moving, people: crowd.people, meshes, model, update, ready: crowd.ready,
+    /** What build_crowd.py keeps. */
+    plan: () => ({ ...crowd.plan(), lines: lines.map(packLine) }),
+    group, fleet, moving, people: crowd.people, meshes, model, update, ready: Promise.all([crowd.ready, rolledOut]),
     cars: fleet.filter((v) => v.kind === 'car'),
     vehicleOf: (hit) => hit.object.userData.vehicles[hit.instanceId][0],
     setWeather: (name) => { clock.weather = name; },

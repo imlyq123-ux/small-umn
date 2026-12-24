@@ -1,0 +1,2773 @@
+[
+ {
+  "id": "way_29335941",
+  "name": "Amundson Hall",
+  "spaces": [
+   {
+    "ring": [
+     [
+      0.8,
+      77.9
+     ],
+     [
+      6.3,
+      77.8
+     ],
+     [
+      6.5,
+      91
+     ],
+     [
+      0.8,
+      91
+     ]
+    ],
+    "height": 4.6,
+    "columns": [
+     [
+      4,
+      80.6,
+      0.45,
+      "square"
+     ],
+     [
+      1.8,
+      90,
+      0.45,
+      "square"
+     ]
+    ],
+    "columnColour": "#a9a79f",
+    "back": "brick",
+    "backColour": "#5d332b",
+    "evidence": "File:Keller Hall and the Gore Annex of Amundson Hall.jpg, File:Amundson Hall and Gore Annex.jpg, campusmaps.umn.edu/amundson-hall + bkbm.com (\"22-foot cantilever\"); underside y 5.3 from the solved photo"
+   }
+  ]
+ },
+ {
+  "id": "way_74749914",
+  "name": "Bridge block over Delaware Street",
+  "spaces": [
+   {
+    "ring": [
+     [
+      57.9,
+      233.8
+     ],
+     [
+      93.2,
+      233.8
+     ],
+     [
+      93.2,
+      252.6
+     ],
+     [
+      57.9,
+      252.6
+     ]
+    ],
+    "height": 8.2,
+    "back": "concrete",
+    "backColour": "#8c7e68",
+    "evidence": "scan (west edge: lowest return y 8.4, ground seen below) + OSM 171307890, 159934165, 159934169 + File:Moos Tower west facade.jpg, File:Moos Tower and walkway.jpg, campusmaps.umn.edu/phillips-wangensteen-building"
+   }
+  ]
+ },
+ {
+  "id": "way_39186095",
+  "name": "Burton Hall",
+  "spaces": [
+   {
+    "ring": [
+     [
+      -387.5,
+      -355.8
+     ],
+     [
+      -369.6,
+      -339.3
+     ],
+     [
+      -366.6,
+      -342.5
+     ],
+     [
+      -384.51,
+      -359.08
+     ]
+    ],
+    "height": 9,
+    "raised": true,
+    "back": "stone",
+    "backColour": "#a59f92",
+    "evidence": "scan (columns 0.9-2.1 m inside the outline, back wall at 4.3 m, porch floor 1.1 m above the ground) + File:UMN-BurtonHall.jpg, File:Burton Hall University of Minnesota 5.jpg"
+   }
+  ]
+ },
+ {
+  "id": "way_157966074",
+  "name": "Cancer and Cardiovascular Research Building",
+  "spaces": [
+   {
+    "ring": [
+     [
+      833.3,
+      -321.6
+     ],
+     [
+      832.8,
+      -312.4
+     ],
+     [
+      842.75,
+      -310.15
+     ],
+     [
+      844.5,
+      -314.8
+     ],
+     [
+      845.3,
+      -320.5
+     ],
+     [
+      848.4,
+      -325.6
+     ],
+     [
+      852.6,
+      -330.1
+     ],
+     [
+      857.4,
+      -332.5
+     ],
+     [
+      864.8,
+      -334.5
+     ],
+     [
+      869.0,
+      -333.4
+     ],
+     [
+      870.6,
+      -332.9
+     ],
+     [
+      869.3,
+      -338.6
+     ],
+     [
+      864.8,
+      -340.0
+     ],
+     [
+      855.6,
+      -337.9
+     ],
+     [
+      848.9,
+      -334.2
+     ],
+     [
+      843.9,
+      -328.8
+     ],
+     [
+      840.2,
+      -322.2
+     ]
+    ],
+    "height": 4.0,
+    "columns": [
+     [
+      841.96,
+      -313.83,
+      0.65,
+      "round"
+     ],
+     [
+      843.21,
+      -319.97,
+      0.65,
+      "round"
+     ],
+     [
+      846.01,
+      -325.52,
+      0.65,
+      "round"
+     ],
+     [
+      850.06,
+      -330.31,
+      0.65,
+      "round"
+     ],
+     [
+      855.29,
+      -333.68,
+      0.65,
+      "round"
+     ],
+     [
+      861.26,
+      -335.61,
+      0.65,
+      "round"
+     ],
+     [
+      867.34,
+      -335.9,
+      0.65,
+      "round"
+     ],
+     [
+      835.2,
+      -314.6,
+      0.65,
+      "round"
+     ],
+     [
+      835.4,
+      -319.6,
+      0.65,
+      "round"
+     ]
+    ],
+    "columnColour": "#81766c",
+    "back": "glass",
+    "backColour": "#39454a",
+    "evidence": "mortenson.com banner photo, Damon Farber drone photo (CCR-026), campusmaps.umn.edu photo (curved glass block raised on fat round grey columns, plaza runs beneath) + scan: ground seen 6-8 m deep at the west tip, next slab 3.5-4.5 m up"
+   },
+   {
+    "ring": [
+     [
+      884.6,
+      -322.0
+     ],
+     [
+      887.2,
+      -318.7
+     ],
+     [
+      894.8,
+      -323.7
+     ],
+     [
+      890.7,
+      -329.8
+     ],
+     [
+      886.2,
+      -327.0
+     ]
+    ],
+    "height": 4.0,
+    "columns": [
+     [
+      887.6,
+      -321.6,
+      0.65,
+      "round"
+     ],
+     [
+      890.0,
+      -325.3,
+      0.65,
+      "round"
+     ]
+    ],
+    "columnColour": "#81766c",
+    "back": "glass",
+    "backColour": "#39454a",
+    "evidence": "mortenson.com banner photo, Damon Farber drone photo (CCR-026), campusmaps.umn.edu photo (curved glass block raised on fat round grey columns, plaza runs beneath) + scan: ground seen 6-8 m deep at the west tip, next slab 3.5-4.5 m up; same undercroft east of the cafe drum"
+   }
+  ]
+ },
+ {
+  "id": "way_29124068",
+  "name": "Carlson School of Management",
+  "spaces": [
+   {
+    "ring": [
+     [
+      -911.5,
+      499.6
+     ],
+     [
+      -911.5,
+      516.6
+     ],
+     [
+      -914.8,
+      516.6
+     ],
+     [
+      -914.8,
+      519.5
+     ],
+     [
+      -884.2,
+      519.5
+     ],
+     [
+      -901.53,
+      499.6
+     ]
+    ],
+    "height": 8.7,
+    "columns": [
+     [
+      -906.6,
+      500.9,
+      0.45,
+      "round"
+     ],
+     [
+      -906.5,
+      519.3,
+      0.45,
+      "round"
+     ]
+    ],
+    "columnColour": "#cfcabd",
+    "back": "glass",
+    "backColour": "#33424a",
+    "evidence": "scan (upper face stops at 8.7 m; ground at one level 5 m in from north, 3.5 m in from south, and in a gap at z=513.5-515) + OSM way 1206693498 footway straight through at x=-910 with steps 1206693497 + File:Carlson University of Minnesota 5.jpg (pale soffit under the south-east wing). The middle, z 505-513, is out of the scanner's view"
+   },
+   {
+    "ring": [
+     [
+      -1019.0,
+      439.0
+     ],
+     [
+      -1009.0,
+      439.0
+     ],
+     [
+      -1009.0,
+      440.3
+     ],
+     [
+      -1001.1,
+      440.2
+     ],
+     [
+      -1002.6,
+      436.2
+     ],
+     [
+      -1019.0,
+      436.2
+     ]
+    ],
+    "height": 3.5,
+    "columnColour": "#c9c3b4",
+    "back": "glass",
+    "backColour": "#2b3236",
+    "evidence": "scan (brick stops 3.5 m up along 15 m, ground seen 2.2 m in, 4 m at the east end; back wall not seen, depth is a minimum) + File:Carlson School of Management March 2021.jpg"
+   },
+   {
+    "ring": [
+     [
+      -916.51,
+      487.12
+     ],
+     [
+      -927.43,
+      478.4
+     ],
+     [
+      -939.54,
+      470.5
+     ],
+     [
+      -952.41,
+      463.01
+     ],
+     [
+      -953.2,
+      464.3
+     ],
+     [
+      -940.3,
+      471.8
+     ],
+     [
+      -928.3,
+      479.6
+     ],
+     [
+      -917.58,
+      488.23
+     ],
+     [
+      -917.05,
+      487.76
+     ]
+    ],
+    "height": 4.1,
+    "columnColour": "#c9c3b4",
+    "back": "glass",
+    "backColour": "#2b3236",
+    "evidence": "scan: sill of the upper glass at 4.1 m, ground-floor glass hit 1.2-1.6 m behind it (shallow)"
+   }
+  ]
+ },
+ {
+  "id": "way_38892710",
+  "name": "Centennial Hall",
+  "spaces": [
+   {
+    "ring": [
+     [
+      211.8,
+      276.4
+     ],
+     [
+      222.8,
+      276.4
+     ],
+     [
+      222.8,
+      279.4
+     ],
+     [
+      211.8,
+      279.4
+     ]
+    ],
+    "height": 3.8,
+    "columnColour": "#8a8378",
+    "back": "brick",
+    "backColour": "#6b4a40",
+    "evidence": "OSM 1373444299 tunnel=building_passage + scan: ground at both mouths, no wall between z 276.4 and 279.4"
+   },
+   {
+    "ring": [
+     [
+      250.1,
+      276.4
+     ],
+     [
+      261.4,
+      276.4
+     ],
+     [
+      261.4,
+      279.4
+     ],
+     [
+      250.1,
+      279.4
+     ]
+    ],
+    "height": 3.8,
+    "columnColour": "#8a8378",
+    "back": "brick",
+    "backColour": "#6b4a40",
+    "evidence": "OSM 156578225 + scan: same gap in the wall line at x 261"
+   },
+   {
+    "ring": [
+     [
+      211.8,
+      316.0
+     ],
+     [
+      222.9,
+      316.0
+     ],
+     [
+      222.9,
+      318.3
+     ],
+     [
+      211.8,
+      318.3
+     ]
+    ],
+    "height": 3.0,
+    "columnColour": "#8a8378",
+    "back": "brick",
+    "backColour": "#6b4a40",
+    "evidence": "OSM 997507701 (drawn 2.5-3 m too far north) + scan: wall line x 212 stops at z 316, ground to 318.3 on both sides"
+   },
+   {
+    "ring": [
+     [
+      250.0,
+      316.0
+     ],
+     [
+      261.4,
+      316.0
+     ],
+     [
+      261.4,
+      318.5
+     ],
+     [
+      250.0,
+      318.5
+     ]
+    ],
+    "height": 3.0,
+    "columnColour": "#8a8378",
+    "back": "brick",
+    "backColour": "#6b4a40",
+    "evidence": "OSM 997507702 (drawn 2.5-3 m too far north) + scan: gap 316-318.5 in both walls"
+   }
+  ]
+ },
+ {
+  "id": "way_86133535",
+  "name": "Civil Engineering Building",
+  "spaces": [
+   {
+    "ring": [
+     [
+      57.6,
+      -159.3
+     ],
+     [
+      62,
+      -166.9
+     ],
+     [
+      64.2,
+      -165.6
+     ],
+     [
+      60,
+      -158.4
+     ]
+    ],
+    "height": 3.8,
+    "back": "glass",
+    "backColour": "#2b3238",
+    "evidence": "scan (west front: edge beam y 4-8 on the outline, ground seen in the 2.5 m behind it, wall line further in) + campusmaps.umn.edu/civil-engineering-building (band over recessed glazing)"
+   }
+  ]
+ },
+ {
+  "id": "way_39713009",
+  "name": "Courtyard Minneapolis Downtown",
+  "spaces": [
+   {
+    "ring": [
+     [
+      -1157.17,
+      122.19
+     ],
+     [
+      -1163.09,
+      118.56
+     ],
+     [
+      -1172.72,
+      135.29
+     ],
+     [
+      -1169.76,
+      137.1
+     ],
+     [
+      -1166.85,
+      139.02
+     ]
+    ],
+    "height": 6,
+    "columnColour": "#b9ad9a",
+    "back": "glass",
+    "backColour": "#33424a",
+    "evidence": "OSM way 171773876 (service, covered=yes) through the east end of the tower + scan (tower face stops 6 m up, ground seen 3 m in from both sides). Width of 7 m is assumed; no photo found"
+   }
+  ]
+ },
+ {
+  "id": "way_174150701",
+  "name": "Dwan Variety Club Cardiovascular Research Center",
+  "spaces": [
+   {
+    "ring": [
+     [
+      -18.0,
+      424.0
+     ],
+     [
+      -18.0,
+      430.0
+     ],
+     [
+      -18.4,
+      430.6
+     ],
+     [
+      -16.3,
+      431.8
+     ],
+     [
+      -13.5,
+      432.8
+     ],
+     [
+      -10.3,
+      433.0
+     ],
+     [
+      -7.5,
+      432.9
+     ],
+     [
+      -4.3,
+      431.9
+     ],
+     [
+      -1.7,
+      430.4
+     ],
+     [
+      0.3,
+      430.3
+     ],
+     [
+      3.6,
+      431.9
+     ],
+     [
+      7.4,
+      433.1
+     ],
+     [
+      9.8,
+      433.0
+     ],
+     [
+      13.4,
+      432.3
+     ],
+     [
+      16.9,
+      430.9
+     ],
+     [
+      19.4,
+      430.6
+     ],
+     [
+      19.4,
+      424.0
+     ]
+    ],
+    "height": 4.2,
+    "columns": [
+     [
+      -0.7,
+      429.3,
+      0.6,
+      "square"
+     ]
+    ],
+    "columnColour": "#b5a58c",
+    "back": "concrete",
+    "backColour": "#4b4743",
+    "evidence": "campusmaps.umn.edu photo dwan-variety-club...masonic-cancer-research-bldg: the whole wavy south front hangs over an open yard with trucks parked beneath; scan: no return on the front below 6 m, ground y -9.1 up to the face"
+   }
+  ]
+ },
+ {
+  "id": "way_40760466",
+  "name": "Elliott Hall",
+  "spaces": [
+   {
+    "ring": [
+     [
+      -441.1,
+      -279.3
+     ],
+     [
+      -445.2,
+      -275.5
+     ],
+     [
+      -441.0,
+      -271.0
+     ],
+     [
+      -425.0,
+      -259.9
+     ],
+     [
+      -414.1,
+      -253.6
+     ],
+     [
+      -398.6,
+      -245.8
+     ],
+     [
+      -388.5,
+      -241.5
+     ],
+     [
+      -386.4,
+      -246.6
+     ],
+     [
+      -396.3,
+      -250.8
+     ],
+     [
+      -403.65,
+      -254.51
+     ],
+     [
+      -411.5,
+      -258.5
+     ],
+     [
+      -422.04,
+      -264.6
+     ],
+     [
+      -423.03,
+      -265.2
+     ],
+     [
+      -437.32,
+      -275.19
+     ]
+    ],
+    "height": 10,
+    "columnColour": "#c9c3b4",
+    "back": "glass",
+    "backColour": "#2b3236",
+    "evidence": "scan (58 m long, soffit at 10 m, ground seen 5.5 m in; back wall not hit, so depth is a minimum) + File:Elliott Hall Minnesota 5.jpg (recessed lower storeys, dark glass between square brick piers under a pale soffit)"
+   },
+   {
+    "ring": [
+     [
+      -423.7,
+      -236.3
+     ],
+     [
+      -421.8,
+      -239.3
+     ],
+     [
+      -438.6,
+      -249.5
+     ],
+     [
+      -454.3,
+      -261.5
+     ],
+     [
+      -456.49,
+      -258.72
+     ],
+     [
+      -440.57,
+      -246.6
+     ]
+    ],
+    "height": 6.5,
+    "columnColour": "#c9c3b4",
+    "back": "glass",
+    "backColour": "#2b3236",
+    "evidence": "scan (soffit 6.5 m, ground 3.4 m in, minimum depth) + File:Elliott Hall Minnesota 5.jpg (recessed lower storeys, dark glass between square brick piers under a pale soffit)"
+   },
+   {
+    "ring": [
+     [
+      -412.1,
+      -206.1
+     ],
+     [
+      -404.2,
+      -228.2
+     ],
+     [
+      -407.4,
+      -229.3
+     ],
+     [
+      -415.3,
+      -207.2
+     ]
+    ],
+    "height": 6.1,
+    "columnColour": "#c9c3b4",
+    "back": "glass",
+    "backColour": "#2b3236",
+    "evidence": "scan (soffit 6.1 m, minimum depth)"
+   },
+   {
+    "ring": [
+     [
+      -386.4,
+      -224.5
+     ],
+     [
+      -400.2,
+      -229.3
+     ],
+     [
+      -401.0,
+      -227.0
+     ],
+     [
+      -387.2,
+      -222.2
+     ]
+    ],
+    "height": 6.1,
+    "columnColour": "#c9c3b4",
+    "back": "glass",
+    "backColour": "#2b3236",
+    "evidence": "scan (soffit 6.1 m, minimum depth)"
+   }
+  ]
+ },
+ {
+  "id": "way_255808941",
+  "name": "Ferguson Hall",
+  "spaces": [
+   {
+    "ring": [
+     [
+      -739.8,
+      453.6
+     ],
+     [
+      -739.8,
+      441.5
+     ],
+     [
+      -744.02,
+      441.5
+     ],
+     [
+      -744.02,
+      453.6
+     ]
+    ],
+    "height": 9.9,
+    "columnColour": "#c9c3b4",
+    "back": "glass",
+    "backColour": "#3a372f",
+    "evidence": "scan (canopy face 9.9-11.6 m up, ground 5 m in at the south end) + File:Ferguson Hall - University of Minnesota - Minneapolis Campus.jpg (three-storey entrance porch, glass at the back). The rest of the depth is taken from the photo"
+   }
+  ]
+ },
+ {
+  "id": "way_1220638232",
+  "name": "Health Sciences Education Center",
+  "spaces": [
+   {
+    "ring": [
+     [
+      129.2,
+      260.6
+     ],
+     [
+      158,
+      260.6
+     ],
+     [
+      158,
+      268.2
+     ],
+     [
+      151.5,
+      268.2
+     ],
+     [
+      151.5,
+      265.6
+     ],
+     [
+      129.2,
+      265.6
+     ]
+    ],
+    "height": 7.7,
+    "columns": [
+     [
+      156.9,
+      266.3,
+      0.75,
+      "round"
+     ]
+    ],
+    "columnColour": "#b9b7ad",
+    "back": "glass",
+    "backColour": "#2b3238",
+    "evidence": "scan (north face: no return between ground and y 7 along the whole face) + campusmaps.umn.edu/health-sciences-education-center. Depth 5 m from the photo, +-1 m"
+   },
+   {
+    "ring": [
+     [
+      138,
+      341.2
+     ],
+     [
+      151.4,
+      341.2
+     ],
+     [
+      156.8,
+      341.6
+     ],
+     [
+      156.8,
+      338
+     ],
+     [
+      138,
+      338
+     ]
+    ],
+    "height": 6.4,
+    "columns": [
+     [
+      153.2,
+      340.7,
+      0.6,
+      "round"
+     ]
+    ],
+    "columnColour": "#b9b7ad",
+    "back": "glass",
+    "backColour": "#2b3238",
+    "evidence": "bdcnetwork.com article photo (ref/hsec_0.jpg) + scan (no returns y 1-6 on this face). Width and depth estimated"
+   }
+  ]
+ },
+ {
+  "id": "way_255808945",
+  "name": "Heller Hall",
+  "spaces": [
+   {
+    "ring": [
+     [
+      -872.6,
+      360.4
+     ],
+     [
+      -872.6,
+      358.4
+     ],
+     [
+      -901.79,
+      358.4
+     ],
+     [
+      -901.82,
+      360.4
+     ]
+    ],
+    "height": 3.1,
+    "columns": [
+     [
+      -900.5,
+      360,
+      0.35,
+      "square"
+     ],
+     [
+      -895.1,
+      360,
+      0.35,
+      "square"
+     ],
+     [
+      -889.6,
+      360,
+      0.35,
+      "square"
+     ],
+     [
+      -884.1,
+      360,
+      0.35,
+      "square"
+     ],
+     [
+      -878.6,
+      360,
+      0.35,
+      "square"
+     ],
+     [
+      -873.3,
+      360,
+      0.35,
+      "square"
+     ]
+    ],
+    "columnColour": "#d8d3c6",
+    "back": "glass",
+    "backColour": "#2b3236",
+    "evidence": "scan (ground seen 1.7 m in along the whole face, six column hits every 5.45 m) + File:Heller Hall University of Minnesota 1.jpg, File:Heller Hall Minnesota 6.jpg"
+   },
+   {
+    "ring": [
+     [
+      -872.6,
+      341.4
+     ],
+     [
+      -872.6,
+      339.4
+     ],
+     [
+      -901.62,
+      339.4
+     ],
+     [
+      -901.64,
+      341.4
+     ]
+    ],
+    "height": 3.1,
+    "columns": [
+     [
+      -900.5,
+      339.9,
+      0.35,
+      "square"
+     ],
+     [
+      -895.1,
+      339.9,
+      0.35,
+      "square"
+     ],
+     [
+      -889.6,
+      339.9,
+      0.35,
+      "square"
+     ],
+     [
+      -884.1,
+      339.9,
+      0.35,
+      "square"
+     ],
+     [
+      -878.6,
+      339.9,
+      0.35,
+      "square"
+     ],
+     [
+      -873.3,
+      339.9,
+      0.35,
+      "square"
+     ]
+    ],
+    "columnColour": "#d8d3c6",
+    "back": "glass",
+    "backColour": "#2b3236",
+    "evidence": "scan + File:Heller Hall University of Minnesota 1.jpg, File:Heller Hall Minnesota 6.jpg"
+   },
+   {
+    "ring": [
+     [
+      -901.7,
+      358.4
+     ],
+     [
+      -899.8,
+      358.4
+     ],
+     [
+      -899.8,
+      341.4
+     ],
+     [
+      -901.64,
+      341.4
+     ]
+    ],
+    "height": 3.1,
+    "columnColour": "#c9c3b4",
+    "back": "glass",
+    "backColour": "#2b3236",
+    "evidence": "File:Heller Hall Minnesota 6.jpg (both visible sides recessed); scan weak on this side"
+   },
+   {
+    "ring": [
+     [
+      -874.2,
+      341.4
+     ],
+     [
+      -874.2,
+      358.4
+     ],
+     [
+      -872.2,
+      358.4
+     ],
+     [
+      -872.2,
+      348.88
+     ],
+     [
+      -872.34,
+      341.4
+     ]
+    ],
+    "height": 3.1,
+    "columnColour": "#c9c3b4",
+    "back": "glass",
+    "backColour": "#2b3236",
+    "evidence": "File:Heller Hall Minnesota 6.jpg; scan weak on this side"
+   }
+  ]
+ },
+ {
+  "id": "way_125240679",
+  "name": "Hilton Garden Inn Minneapolis University Area",
+  "spaces": [
+   {
+    "ring": [
+     [
+      794.0,
+      430.55
+     ],
+     [
+      799.8,
+      433.5
+     ],
+     [
+      812.7,
+      417.05
+     ],
+     [
+      806.4,
+      413.85
+     ]
+    ],
+    "height": 3.8,
+    "columnColour": "#8a8378",
+    "back": "concrete",
+    "backColour": "#8b8a86",
+    "evidence": "OSM 1116741098 tunnel=building_passage; the drive in front (1116741096) is signed maxheight 12'6\" + scan: no wall below 4.5 m at either end"
+   }
+  ]
+ },
+ {
+  "id": "way_29124071",
+  "name": "Humphrey School of Public Affairs",
+  "spaces": [
+   {
+    "ring": [
+     [
+      -943.91,
+      365.6
+     ],
+     [
+      -943.89,
+      365.32
+     ],
+     [
+      -927.01,
+      365.6
+     ],
+     [
+      -912.2,
+      365.6
+     ],
+     [
+      -912.2,
+      362.2
+     ],
+     [
+      -944.2,
+      362.2
+     ],
+     [
+      -944.0,
+      365.6
+     ]
+    ],
+    "height": 6.9,
+    "columns": [
+     [
+      -941.5,
+      363.7,
+      0.3,
+      "round"
+     ],
+     [
+      -935.4,
+      363.7,
+      0.3,
+      "round"
+     ],
+     [
+      -929.2,
+      363.7,
+      0.3,
+      "round"
+     ],
+     [
+      -923.2,
+      363.7,
+      0.3,
+      "round"
+     ],
+     [
+      -917.2,
+      363.7,
+      0.3,
+      "round"
+     ]
+    ],
+    "columnColour": "#e4e0d6",
+    "back": "glass",
+    "backColour": "#2d3438",
+    "evidence": "scan (bottom of the brick band at 6.9 m, clean back line at z=362.2, five column hits every 6.1 m) + File:Hubert Humphrey Center (15784128526).jpg, File:Hubert Humphrey Center, University of Minnesota, Minneapolis 2007 (2).jpg"
+   }
+  ]
+ },
+ {
+  "id": "way_23158786",
+  "name": "Johnston Hall",
+  "spaces": [
+   {
+    "ring": [
+     [
+      -264.5,
+      -125.3
+     ],
+     [
+      -264.5,
+      -110.7
+     ],
+     [
+      -267,
+      -110.7
+     ],
+     [
+      -267,
+      -125.3
+     ]
+    ],
+    "height": 12.6,
+    "columnColour": "#b3ac9d",
+    "back": "stone",
+    "backColour": "#a59f92",
+    "evidence": "campusmaps.umn.edu/johnston-hall: four free-standing Ionic columns, wall with windows behind; depth = step in the outline",
+    "raised": true
+   }
+  ]
+ },
+ {
+  "id": "way_29335936",
+  "name": "Kenneth H Keller Hall",
+  "spaces": [
+   {
+    "ring": [
+     [
+      6,
+      72.4
+     ],
+     [
+      6.5,
+      60
+     ],
+     [
+      18.5,
+      60
+     ],
+     [
+      23.4,
+      61.8
+     ],
+     [
+      26.3,
+      64.8
+     ],
+     [
+      26.3,
+      72.4
+     ]
+    ],
+    "height": 8,
+    "columns": [
+     [
+      21.8,
+      74,
+      0.75,
+      "square"
+     ]
+    ],
+    "columnColour": "#8d8a88",
+    "back": "glass",
+    "backColour": "#7a2a22",
+    "evidence": "scan + File:CS-University of Minnesota-2007.jpg + File:Keller Hall and the Gore Annex of Amundson Hall.jpg (cameras solved against the scan) + OSM way 157974653 (covered path (4,45)-(21,62)-(22,72))"
+   },
+   {
+    "ring": [
+     [
+      12.8,
+      72.4
+     ],
+     [
+      14.6,
+      68.8
+     ],
+     [
+      26.3,
+      64.9
+     ],
+     [
+      26.3,
+      72.4
+     ]
+    ],
+    "height": 11.2,
+    "back": "glass",
+    "backColour": "#7a2a22",
+    "evidence": "scan + File:CS-University of Minnesota-2007.jpg + File:Keller Hall and the Gore Annex of Amundson Hall.jpg (cameras solved against the scan). Upper part of the same porch: the soffit is higher here"
+   },
+   {
+    "ring": [
+     [
+      6.3,
+      60
+     ],
+     [
+      6.5,
+      56.8
+     ],
+     [
+      11.6,
+      56.8
+     ],
+     [
+      12,
+      60
+     ]
+    ],
+    "height": 2.6,
+    "back": "brick",
+    "backColour": "#4c4a4b",
+    "evidence": "scan + File:CS-University of Minnesota-2007.jpg + File:Keller Hall and the Gore Annex of Amundson Hall.jpg (cameras solved against the scan): low opening with red-framed glazing above, sloping glass of the court seen through it"
+   },
+   {
+    "ring": [
+     [
+      -1.5,
+      45.3
+     ],
+     [
+      7,
+      45.2
+     ],
+     [
+      13,
+      51.4
+     ],
+     [
+      11.6,
+      56.8
+     ],
+     [
+      6.5,
+      56.8
+     ]
+    ],
+    "height": 7.5,
+    "back": "brick",
+    "backColour": "#4c4a4b",
+    "evidence": "scan (court wall z=45.9: no return below y 8 for x -1.5..8, wall returns from y 4 up west of that) + OSM way 157974653"
+   },
+   {
+    "ring": [
+     [
+      -39.6,
+      -1
+     ],
+     [
+      -39.2,
+      2.6
+     ],
+     [
+      -35.9,
+      2.6
+     ],
+     [
+      -35.9,
+      6.1
+     ],
+     [
+      -32,
+      6.1
+     ],
+     [
+      -32,
+      9.9
+     ],
+     [
+      -28.7,
+      9.9
+     ],
+     [
+      -24.8,
+      13.9
+     ],
+     [
+      -24.6,
+      17
+     ],
+     [
+      -20,
+      17
+     ],
+     [
+      -20,
+      14.2
+     ],
+     [
+      -23.2,
+      14.2
+     ],
+     [
+      -27.6,
+      7.2
+     ],
+     [
+      -31.6,
+      3.4
+     ],
+     [
+      -36.8,
+      -1
+     ]
+    ],
+    "height": 3.9,
+    "columns": [
+     [
+      -25,
+      16.6,
+      0.4,
+      "round"
+     ],
+     [
+      -31.6,
+      9.6,
+      0.4,
+      "round"
+     ]
+    ],
+    "columnColour": "#e6e1d4",
+    "back": "glass",
+    "backColour": "#2f3a44",
+    "evidence": "File:Keller and Lind Halls courtyard .jpg, File:Keller Hall, University of Minnesota.jpg, campusmaps.umn.edu/kenneth-h-keller-hall. Depth about 2.8 m from the photos; the scan cannot see under south-facing edges"
+   }
+  ]
+ },
+ {
+  "id": "way_30875878",
+  "name": "Kolthoff Hall",
+  "spaces": [
+   {
+    "ring": [
+     [
+      -307.4,
+      108.4
+     ],
+     [
+      -304,
+      108.4
+     ],
+     [
+      -304,
+      113.1
+     ],
+     [
+      -307.4,
+      113.1
+     ]
+    ],
+    "height": 10,
+    "back": "brick",
+    "backColour": "#74483b",
+    "evidence": "scan (ground y -5 seen under the projecting bay, underside y 5) + campusmaps.umn.edu/kolthoff-hall (brick box hanging over a glazed base)"
+   },
+   {
+    "ring": [
+     [
+      -294.3,
+      108.4
+     ],
+     [
+      -291.2,
+      108.4
+     ],
+     [
+      -291.2,
+      113.1
+     ],
+     [
+      -294.3,
+      113.1
+     ]
+    ],
+    "height": 10,
+    "back": "brick",
+    "backColour": "#74483b",
+    "evidence": "same as above"
+   }
+  ]
+ },
+ {
+  "id": "way_125240656",
+  "name": "Lions Research Building/McGuire Translational Research Facility",
+  "spaces": [
+   {
+    "ring": [
+     [
+      534.0,
+      -449.8
+     ],
+     [
+      541.2,
+      -449.5
+     ],
+     [
+      541.2,
+      -456.75
+     ],
+     [
+      534.0,
+      -455.3
+     ]
+    ],
+    "height": 16.0,
+    "columnColour": "#eee9db",
+    "back": "glass",
+    "backColour": "#2f3a40",
+    "evidence": "campusmaps.umn.edu photo lions-research-building/mcguire (tall pale stone frame: one leg, open gap, roof carried over it) + scan: roof y 15 with only a leg at x 532.5-533.8, first glass floor edge at x 541.4"
+   },
+   {
+    "ring": [
+     [
+      545.49,
+      -448.95
+     ],
+     [
+      549.78,
+      -448.55
+     ],
+     [
+      558.27,
+      -447.25
+     ],
+     [
+      565.97,
+      -445.55
+     ],
+     [
+      572.77,
+      -443.95
+     ],
+     [
+      581.47,
+      -442.05
+     ],
+     [
+      581.97,
+      -444.35
+     ],
+     [
+      573.29,
+      -446.25
+     ],
+     [
+      566.49,
+      -447.84
+     ],
+     [
+      558.7,
+      -449.56
+     ],
+     [
+      550.07,
+      -450.88
+     ],
+     [
+      545.7,
+      -451.29
+     ]
+    ],
+    "height": 4.4,
+    "columns": [
+     [
+      547.55,
+      -449.51,
+      0.25,
+      "round"
+     ],
+     [
+      554.52,
+      -448.59,
+      0.25,
+      "round"
+     ],
+     [
+      561.44,
+      -447.32,
+      0.25,
+      "round"
+     ],
+     [
+      568.28,
+      -445.78,
+      0.25,
+      "round"
+     ],
+     [
+      575.09,
+      -444.21,
+      0.25,
+      "round"
+     ]
+    ],
+    "columnColour": "#e8e5dc",
+    "back": "glass",
+    "backColour": "#2b3336",
+    "evidence": "campusmaps.umn.edu photo (glass front stands on slender white columns above a dark recess) + scan: first floor edge 4.2-4.8 m above ground, nothing on the face below"
+   }
+  ]
+ },
+ {
+  "id": "way_24108200",
+  "name": "Oak Street Parking Ramp",
+  "spaces": [
+   {
+    "ring": [
+     [
+      448.95,
+      231.0
+     ],
+     [
+      514.4,
+      231.6
+     ],
+     [
+      514.6,
+      254.3
+     ],
+     [
+      529.0,
+      254.8
+     ],
+     [
+      529.0,
+      257.8
+     ],
+     [
+      511.6,
+      257.3
+     ],
+     [
+      511.4,
+      234.6
+     ],
+     [
+      448.95,
+      234.0
+     ]
+    ],
+    "height": 2.8,
+    "columnColour": "#8a8378",
+    "back": "concrete",
+    "backColour": "#77736c",
+    "evidence": "OSM 620663479 covered=yes footway through the ramp; the scan shows a low wall across both ends except for a door-width gap it cannot resolve"
+   }
+  ]
+ },
+ {
+  "id": "way_41424185",
+  "name": "Phillips-Wangensteen Building",
+  "spaces": [
+   {
+    "ring": [
+     [
+      49.3,
+      259
+     ],
+     [
+      53.7,
+      259
+     ],
+     [
+      53.7,
+      274.8
+     ],
+     [
+      49.4,
+      274.8
+     ]
+    ],
+    "height": 40,
+    "back": "concrete",
+    "backColour": "#8c7e68",
+    "evidence": "scan + File:Moos Tower and walkway 2.jpg (full ground density under it, underside y 40.3, top y 61)"
+   },
+   {
+    "ring": [
+     [
+      49.4,
+      277.7
+     ],
+     [
+      53.7,
+      277.7
+     ],
+     [
+      53.7,
+      288
+     ],
+     [
+      49.5,
+      288
+     ]
+    ],
+    "height": 40,
+    "back": "concrete",
+    "backColour": "#8c7e68",
+    "evidence": "scan + File:Moos Tower and walkway 2.jpg"
+   }
+  ]
+ },
+ {
+  "id": "way_153915800",
+  "name": "Physics and Nanotechnology Building",
+  "spaces": [
+   {
+    "ring": [
+     [
+      56.4,
+      -33.8
+     ],
+     [
+      59.8,
+      -33.8
+     ],
+     [
+      59.8,
+      -26.5
+     ],
+     [
+      74,
+      -26.5
+     ],
+     [
+      74,
+      -24.3
+     ],
+     [
+      56.4,
+      -24.3
+     ]
+    ],
+    "height": 3.6,
+    "columns": [
+     [
+      58,
+      -24.9,
+      0.75,
+      "square"
+     ],
+     [
+      65.7,
+      -24.9,
+      0.75,
+      "square"
+     ]
+    ],
+    "columnColour": "#3c3b3a",
+    "back": "glass",
+    "backColour": "#14282b",
+    "evidence": "scan (west: ground 3 m in along the whole face, lowest thing overhead 3.6 m) + File:Physics and Nanotechnology Building.jpg. South arm from the photo; its east end (x 74) is a guess, +-4 m"
+   },
+   {
+    "ring": [
+     [
+      52.1,
+      -41.4
+     ],
+     [
+      54.7,
+      -41.4
+     ],
+     [
+      54.7,
+      -33.8
+     ],
+     [
+      52.2,
+      -33.8
+     ]
+    ],
+    "height": 3.4,
+    "back": "glass",
+    "backColour": "#2b3238",
+    "evidence": "same scan pattern and photo: glass bay hanging over the main entrance"
+   }
+  ]
+ },
+ {
+  "id": "way_255808942",
+  "name": "Rarig Center",
+  "spaces": [
+   {
+    "ring": [
+     [
+      -818.9,
+      460.2
+     ],
+     [
+      -818.8,
+      469.0
+     ],
+     [
+      -804.3,
+      469.0
+     ],
+     [
+      -804.3,
+      463.7
+     ],
+     [
+      -800.0,
+      463.7
+     ],
+     [
+      -800.0,
+      466.0
+     ],
+     [
+      -794.5,
+      466.0
+     ],
+     [
+      -794.5,
+      469.0
+     ],
+     [
+      -789.4,
+      469.0
+     ],
+     [
+      -789.4,
+      464.6
+     ],
+     [
+      -769.4,
+      464.6
+     ],
+     [
+      -769.4,
+      463.8
+     ],
+     [
+      -765.6,
+      463.8
+     ],
+     [
+      -765.6,
+      469.0
+     ],
+     [
+      -758.6,
+      469.0
+     ],
+     [
+      -758.4,
+      460.27
+     ],
+     [
+      -759.58,
+      460.2
+     ]
+    ],
+    "height": 15.8,
+    "columns": [
+     [
+      -816.2,
+      464.1,
+      0.45,
+      "square"
+     ],
+     [
+      -804.3,
+      464.1,
+      0.45,
+      "square"
+     ],
+     [
+      -794.2,
+      464.1,
+      0.45,
+      "square"
+     ],
+     [
+      -784.2,
+      464.1,
+      0.45,
+      "square"
+     ],
+     [
+      -774.2,
+      464.1,
+      0.45,
+      "square"
+     ],
+     [
+      -762.2,
+      464.1,
+      0.45,
+      "square"
+     ]
+    ],
+    "columnColour": "#a99f8d",
+    "back": "brick",
+    "backColour": "#6d4a3c",
+    "evidence": "scan (upper box returns stop at 15.8 m, ground seen to the brick walls, column hits on one line) + File:Rarig Center, University of Minnesota.jpg, File:Rarig Center Minnesota 1.jpg, File:UMN-RarigWestSide.jpg"
+   },
+   {
+    "ring": [
+     [
+      -789.4,
+      466.8
+     ],
+     [
+      -769.4,
+      466.8
+     ],
+     [
+      -769.4,
+      464.6
+     ],
+     [
+      -789.4,
+      464.6
+     ]
+    ],
+    "height": 4.7,
+    "columnColour": "#c9c3b4",
+    "back": "glass",
+    "backColour": "#2b3236",
+    "evidence": "scan (front of the storey above at z=464.6 starts 4.7 m up) + same photos: dark glazed entrance under the RARIG CENTER beam"
+   },
+   {
+    "ring": [
+     [
+      -818.8,
+      504.0
+     ],
+     [
+      -814.4,
+      504.0
+     ],
+     [
+      -815.0,
+      497.5
+     ],
+     [
+      -816.7,
+      497.5
+     ],
+     [
+      -816.7,
+      469.0
+     ],
+     [
+      -818.9,
+      469.0
+     ]
+    ],
+    "height": 15.8,
+    "columns": [
+     [
+      -816,
+      501.4,
+      0.45,
+      "square"
+     ]
+    ],
+    "columnColour": "#a99f8d",
+    "back": "brick",
+    "backColour": "#6d4a3c",
+    "evidence": "scan (clean edge 2.1 m in along the whole west face) + File:UMN-RarigWestSide.jpg"
+   },
+   {
+    "ring": [
+     [
+      -789.2,
+      504.2
+     ],
+     [
+      -789.2,
+      500.4
+     ],
+     [
+      -795.3,
+      500.4
+     ],
+     [
+      -795.3,
+      504.2
+     ]
+    ],
+    "height": 15.8,
+    "columns": [
+     [
+      -794.5,
+      501.6,
+      0.45,
+      "square"
+     ]
+    ],
+    "columnColour": "#a99f8d",
+    "back": "brick",
+    "backColour": "#6d4a3c",
+    "evidence": "scan"
+   },
+   {
+    "ring": [
+     [
+      -758.8,
+      504.4
+     ],
+     [
+      -759.0,
+      497.7
+     ],
+     [
+      -765.9,
+      497.7
+     ],
+     [
+      -765.9,
+      501.6
+     ],
+     [
+      -769.0,
+      501.6
+     ],
+     [
+      -769.0,
+      504.3
+     ],
+     [
+      -768.87,
+      504.3
+     ],
+     [
+      -768.87,
+      504.22
+     ]
+    ],
+    "height": 15.8,
+    "columns": [
+     [
+      -762.1,
+      501.3,
+      0.45,
+      "square"
+     ]
+    ],
+    "columnColour": "#a99f8d",
+    "back": "brick",
+    "backColour": "#6d4a3c",
+    "evidence": "scan"
+   },
+   {
+    "ring": [
+     [
+      -768.8,
+      506.2
+     ],
+     [
+      -789.1,
+      506.2
+     ],
+     [
+      -789.1,
+      508.02
+     ],
+     [
+      -768.8,
+      508.22
+     ]
+    ],
+    "height": 4.7,
+    "columnColour": "#c9c3b4",
+    "back": "brick",
+    "backColour": "#6d4a3c",
+    "evidence": "scan only: face stops 4.7 m up, ground seen 1.6 m in; true depth may be more"
+   }
+  ]
+ },
+ {
+  "id": "way_255808946",
+  "name": "Social Sciences Building",
+  "spaces": [
+   {
+    "ring": [
+     [
+      -824.2,
+      352.4
+     ],
+     [
+      -817.6,
+      352.4
+     ],
+     [
+      -817.6,
+      350.32
+     ],
+     [
+      -824.2,
+      350.35
+     ]
+    ],
+    "height": 2.9,
+    "columnColour": "#c9c3b4",
+    "back": "glass",
+    "backColour": "#2b3236",
+    "evidence": "scan (gap in the wall hits with ground 1.5-2.2 m in) + File:Social Sciences Building, University of Minnesota.jpg, File:Social Sciences Building (15188348883).jpg: dark entrance recess in the middle of the brick base"
+   },
+   {
+    "ring": [
+     [
+      -818.4,
+      377.4
+     ],
+     [
+      -825.0,
+      377.4
+     ],
+     [
+      -825.0,
+      379.28
+     ],
+     [
+      -818.4,
+      379.34
+     ]
+    ],
+    "height": 2.9,
+    "columnColour": "#c9c3b4",
+    "back": "glass",
+    "backColour": "#2b3236",
+    "evidence": "same pattern on the south face; depth taken equal to the north one"
+   }
+  ]
+ },
+ {
+  "id": "way_28989549",
+  "name": "Tate Laboratory of Physics",
+  "spaces": [
+   {
+    "ring": [
+     [
+      -186.8,
+      -61.3
+     ],
+     [
+      -183.7,
+      -61.3
+     ],
+     [
+      -183.7,
+      -45
+     ],
+     [
+      -186.8,
+      -45
+     ]
+    ],
+    "height": 12.6,
+    "columnColour": "#b3ac9d",
+    "back": "brick",
+    "backColour": "#6d4338",
+    "evidence": "campusmaps.umn.edu/john-t-tate-hall: free-standing Ionic columns, brick wall and three doors behind; depth = step in the outline",
+    "raised": true
+   }
+  ]
+ },
+ {
+  "id": "way_153915799",
+  "name": "University Recreation & Wellness Center",
+  "spaces": [
+   {
+    "ring": [
+     [
+      157.36,
+      -60.87
+     ],
+     [
+      176.91,
+      -34.04
+     ],
+     [
+      182.28,
+      -37.96
+     ],
+     [
+      162.73,
+      -64.79
+     ]
+    ],
+    "height": 5.0,
+    "columns": [
+     [
+      159.75,
+      -61.75,
+      0.55,
+      "square"
+     ],
+     [
+      164.16,
+      -55.69,
+      0.55,
+      "square"
+     ],
+     [
+      168.88,
+      -49.22,
+      0.55,
+      "square"
+     ],
+     [
+      173.59,
+      -42.76,
+      0.55,
+      "square"
+     ],
+     [
+      178.18,
+      -36.46,
+      0.55,
+      "square"
+     ]
+    ],
+    "columnColour": "#8d7565",
+    "back": "glass",
+    "backColour": "#3a4649",
+    "evidence": "campusmaps.umn.edu photo university-recreation-and-wellness-center (dark open ground storey behind brick piers, west half) + JLG Architects project text \"lifted at the entry level to create a plaza\" + scan: ground 3-5 m inside the wall line for 33 m, bare from 10 to 16 m"
+   }
+  ]
+ },
+ {
+  "id": "way_174150700",
+  "name": "University of Minnesota Medical Center East Bank Hospital",
+  "spaces": [
+   {
+    "ring": [
+     [
+      117.2,
+      450.4
+     ],
+     [
+      121.8,
+      455.5
+     ],
+     [
+      143.1,
+      455.25
+     ],
+     [
+      146.0,
+      457.6
+     ],
+     [
+      146.0,
+      450.4
+     ]
+    ],
+    "height": 4.8,
+    "columns": [
+     [
+      121.8,
+      454.6,
+      0.5,
+      "round"
+     ],
+     [
+      133.5,
+      454.6,
+      0.5,
+      "round"
+     ]
+    ],
+    "columnColour": "#a5573f",
+    "back": "glass",
+    "backColour": "#23292b",
+    "evidence": "File:University of Minnesota - Medical Center (3099373676).jpg (ambulance entrance under the podium, white soffit, dark glass set back) + scan: podium face z 459, nothing on it below about y 4"
+   },
+   {
+    "ring": [
+     [
+      146.75,
+      383.1
+     ],
+     [
+      151.3,
+      387.2
+     ],
+     [
+      156.1,
+      391.1
+     ],
+     [
+      157.95,
+      391.0
+     ],
+     [
+      158.25,
+      402.9
+     ],
+     [
+      155.0,
+      403.2
+     ],
+     [
+      147.8,
+      410.2
+     ],
+     [
+      146.75,
+      410.2
+     ]
+    ],
+    "height": 4.5,
+    "columnColour": "#8a8378",
+    "back": "brick",
+    "backColour": "#8a4a38",
+    "evidence": "OSM 159934179 covered=yes service road at x 151, z 387-406, with covered footway 159934174 beside it; scan cannot see under the 10 m podium"
+   }
+  ]
+ },
+ {
+  "id": "way_174392151",
+  "name": "Vincent Hall",
+  "spaces": [
+   {
+    "ring": [
+     [
+      -164.8,
+      6
+     ],
+     [
+      -146.2,
+      6
+     ],
+     [
+      -146.2,
+      17.5
+     ],
+     [
+      -164.8,
+      17.5
+     ]
+    ],
+    "height": 3.8,
+    "columns": [
+     [
+      -163.6,
+      6.7,
+      0.55,
+      "square"
+     ],
+     [
+      -163.6,
+      9.9,
+      0.45,
+      "square"
+     ],
+     [
+      -163.6,
+      13.6,
+      0.45,
+      "square"
+     ],
+     [
+      -163.6,
+      16.8,
+      0.55,
+      "square"
+     ],
+     [
+      -158.2,
+      6.7,
+      0.55,
+      "square"
+     ],
+     [
+      -158.2,
+      9.9,
+      0.45,
+      "square"
+     ],
+     [
+      -158.2,
+      13.6,
+      0.45,
+      "square"
+     ],
+     [
+      -158.2,
+      16.8,
+      0.55,
+      "square"
+     ],
+     [
+      -152.8,
+      6.7,
+      0.55,
+      "square"
+     ],
+     [
+      -152.8,
+      9.9,
+      0.45,
+      "square"
+     ],
+     [
+      -152.8,
+      13.6,
+      0.45,
+      "square"
+     ],
+     [
+      -152.8,
+      16.8,
+      0.55,
+      "square"
+     ],
+     [
+      -147.4,
+      6.7,
+      0.55,
+      "square"
+     ],
+     [
+      -147.4,
+      9.9,
+      0.45,
+      "square"
+     ],
+     [
+      -147.4,
+      13.6,
+      0.45,
+      "square"
+     ],
+     [
+      -147.4,
+      16.8,
+      0.55,
+      "square"
+     ]
+    ],
+    "columnColour": "#cfc8b8",
+    "back": "brick",
+    "backColour": "#6d4338",
+    "evidence": "scan + OSM 174391906/174392423 (covered=yes) + tclf.org/vincent-murphy-courtyard (text: upper floors joined 1968, \"grade level remained open to the north and south\"; photos ref/vincent.jpg)"
+   },
+   {
+    "ring": [
+     [
+      -164.7,
+      47
+     ],
+     [
+      -146.2,
+      47
+     ],
+     [
+      -146.2,
+      58
+     ],
+     [
+      -164.7,
+      58
+     ]
+    ],
+    "height": 3.8,
+    "columns": [
+     [
+      -163.6,
+      47.7,
+      0.55,
+      "square"
+     ],
+     [
+      -163.6,
+      50.9,
+      0.45,
+      "square"
+     ],
+     [
+      -163.6,
+      54.1,
+      0.45,
+      "square"
+     ],
+     [
+      -163.6,
+      57.3,
+      0.55,
+      "square"
+     ],
+     [
+      -158.2,
+      47.7,
+      0.55,
+      "square"
+     ],
+     [
+      -158.2,
+      50.9,
+      0.45,
+      "square"
+     ],
+     [
+      -158.2,
+      54.1,
+      0.45,
+      "square"
+     ],
+     [
+      -158.2,
+      57.3,
+      0.55,
+      "square"
+     ],
+     [
+      -152.8,
+      47.7,
+      0.55,
+      "square"
+     ],
+     [
+      -152.8,
+      50.9,
+      0.45,
+      "square"
+     ],
+     [
+      -152.8,
+      54.1,
+      0.45,
+      "square"
+     ],
+     [
+      -152.8,
+      57.3,
+      0.55,
+      "square"
+     ],
+     [
+      -147.4,
+      47.7,
+      0.55,
+      "square"
+     ],
+     [
+      -147.4,
+      50.9,
+      0.45,
+      "square"
+     ],
+     [
+      -147.4,
+      54.1,
+      0.45,
+      "square"
+     ],
+     [
+      -147.4,
+      57.3,
+      0.55,
+      "square"
+     ]
+    ],
+    "columnColour": "#cfc8b8",
+    "back": "brick",
+    "backColour": "#6d4338",
+    "evidence": "scan + OSM 174391906/174392423 (covered=yes) + tclf.org/vincent-murphy-courtyard (text: upper floors joined 1968, \"grade level remained open to the north and south\"; photos ref/vincent.jpg)"
+   },
+   {
+    "ring": [
+     [
+      -168,
+      23.5
+     ],
+     [
+      -165.9,
+      23.5
+     ],
+     [
+      -165.9,
+      42.6
+     ],
+     [
+      -168,
+      42.6
+     ]
+    ],
+    "height": 5,
+    "back": "glass",
+    "backColour": "#33383a",
+    "evidence": "scan (terrace floor y 2.2 seen 2 m inside the outline under a slab at y 6) + photos ref/vm_4.jpg, vm_6.jpg"
+   },
+   {
+    "ring": [
+     [
+      -186.4,
+      23.9
+     ],
+     [
+      -183.4,
+      23.9
+     ],
+     [
+      -183.4,
+      40.2
+     ],
+     [
+      -186.4,
+      40.2
+     ]
+    ],
+    "height": 12.3,
+    "columnColour": "#b3ac9d",
+    "back": "stone",
+    "backColour": "#a59f92",
+    "evidence": "campusmaps.umn.edu/vincent-hall: free-standing Ionic columns, wall in shade behind; depth = the step in the outline",
+    "raised": true
+   }
+  ]
+ },
+ {
+  "id": "way_128667336",
+  "name": "Wallin Medical Biosciences Building",
+  "spaces": [
+   {
+    "ring": [
+     [
+      713.83,
+      -381.43
+     ],
+     [
+      730.82,
+      -371.88
+     ],
+     [
+      732.12,
+      -374.19
+     ],
+     [
+      715.13,
+      -383.74
+     ]
+    ],
+    "height": 3.9,
+    "columns": [
+     [
+      730.03,
+      -373.53,
+      0.4,
+      "square"
+     ]
+    ],
+    "columnColour": "#b3b0a6",
+    "back": "concrete",
+    "backColour": "#4a4c4b",
+    "evidence": "campusmaps.umn.edu photo wallin-medical-biosciences-building (stone soffit band, dark recess and columns under the glass front) + scan: nothing on the face between 2.5 and 3.5-4.5 m along the whole front, ground seen 2 m behind the face at the east end"
+   },
+   {
+    "ring": [
+     [
+      743.89,
+      -364.53
+     ],
+     [
+      781.97,
+      -343.12
+     ],
+     [
+      783.26,
+      -345.43
+     ],
+     [
+      745.19,
+      -366.84
+     ]
+    ],
+    "height": 3.9,
+    "columns": [
+     [
+      752.25,
+      -361.03,
+      0.4,
+      "square"
+     ]
+    ],
+    "columnColour": "#b3b0a6",
+    "back": "concrete",
+    "backColour": "#4a4c4b",
+    "evidence": "campusmaps.umn.edu photo wallin-medical-biosciences-building (stone soffit band, dark recess and columns under the glass front) + scan: nothing on the face between 2.5 and 3.5-4.5 m along the whole front, ground seen 2 m behind the face at the east end"
+   }
+  ]
+ },
+ {
+  "id": "way_29060634",
+  "name": "Washington Avenue Parking Ramp",
+  "spaces": [
+   {
+    "ring": [
+     [
+      67.6,
+      93.4
+     ],
+     [
+      72.9,
+      93.4
+     ],
+     [
+      72.9,
+      97.7
+     ],
+     [
+      67.6,
+      97.7
+     ]
+    ],
+    "height": 6,
+    "back": "concrete",
+    "backColour": "#8b8880",
+    "evidence": "OSM 620418395 and 143901095 (covered way (69.5,110)-(69.4,95)) + scan (no wall returns under the low roof, y 9). No photo"
+   }
+  ]
+ }
+]

@@ -508,6 +508,18 @@ print('extras', {k: len(v) for k, v in extras.items()})
 
 in_road = lambda q: bool(len(T_drive.query(Point(q[0], q[1]), 'intersects')))
 for key in ('bollards', 'gates'): out[key] = [q for q in out[key] if not in_road(q)]
+# Posts and bins stand beside a walk, never in the middle of it.
+from clear_ways import Ways
+ways, moved, gone = Ways(campus), 0, 0
+for key in ('lamps', 'banners', 'signals', 'cabinets', 'stops', 'names', 'parking', 'busStops', 'benches', 'bins', 'hydrants', 'mail', 'boxes', 'phones', 'tables', 'flags'):
+    kept = []
+    for q in out[key]:
+        rest = q[2:] if not isinstance(q, dict) else None
+        p = ways.aside(q[0], q[1], .75, 2.0, 2.0, lambda x, z: bool(len(T_drive.query(Point(x, z), 'intersects'))))
+        if p is None: gone += 1; p = q[0], q[1]
+        moved += p != (q[0], q[1]); kept.append([*p, *rest])
+    out[key] = kept
+print('moved off the ways', moved, 'no better place for', gone)
 for k, v in out.items(): print(f'{k:10s} {len(v)}')
 (HERE / 'props.json').write_text(json.dumps(out, separators=(',', ':'), ensure_ascii=False))
 print('props.json', (HERE / 'props.json').stat().st_size)

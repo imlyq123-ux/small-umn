@@ -1,3 +1,5 @@
+import { castMore } from './cars.js';
+import { quality } from './quality.js';
 import * as THREE from './vendor/three.module.js';
 
 // Rigged people made by build_people.py: bodies, clothes, hair and baked movement, drawn as instances.
@@ -5,23 +7,36 @@ import * as THREE from './vendor/three.module.js';
 
 const inflate = async (url) => new Response((await fetch(url)).body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
 const here = (f) => new URL(f, import.meta.url);
+function drop() { this.array = null; } // a copy on the graphics card is enough
 export const crowdUniforms = { uNight: { value: 0 } };
 
 let pending;
 export function loadPeople() {
-  return (pending ??= Promise.all([fetch(here('people.json')).then((r) => r.json()), inflate(here('people.bin.gz'))]).then(([head, bin]) => {
+  return (pending ??= Promise.all([fetch(here('people.json')).then((r) => r.json()), inflate(here('people.bin.gz'))]).then(async ([head, bin]) => {
     const read = (Type, at, n, size, Out, k = 1) => { // undo the per-column differences
-      const raw = new Type(bin, at, n * size), out = new Out(n * size);
-      for (let c = 0; c < size; c++) for (let i = 0, v = new Type(1); i < n; i++) { v[0] += raw[c * n + i]; out[i * size + c] = v[0] * k; }
+      const raw = new Type(bin, at, n * size), wide = size === 3 && Out === Int8Array ? 4 : size, out = new Out(n * wide);
+      for (let c = 0; c < size; c++) for (let i = 0, v = new Type(1); i < n; i++) { v[0] += raw[c * n + i]; out[i * wide + c] = v[0] * k; }
       return out;
     };
     const rows = head.clips.length * (head.frames + 1), wide = head.bones * 3;
-    return { ...head, clipIndex: Object.fromEntries(head.clips.map(([n], i) => [n, i])), people: head.people.map((p) => {
+    const people = [];
+    for (const p of head.people) { // one at a time, so that the page can draw in between
+      await new Promise((r) => { setTimeout(r); });
       const lods = p.lods.map((l) => {
-        const g = new THREE.BufferGeometry(), a = (name, Type, at, size, Out, k) => g.setAttribute(name, new THREE.BufferAttribute(read(Type, at, l.v, size, Out, k), size));
-        a('position', Int16Array, l.pos, 3, Float32Array, head.scale); a('normal', Int8Array, l.nrm, 3, Float32Array, 1 / 127); a('uv', Int16Array, l.uv, 2, Float32Array, 1 / 32767);
-        a('bone', Uint8Array, l.bone, 4, Float32Array); a('weight', Uint8Array, l.weight, 4, Float32Array, 1 / 255); a('kind', Uint8Array, l.kind, 2, Float32Array);
-        g.setIndex(new THREE.BufferAttribute(read(Uint16Array, l.idx, l.t * 3, 1, Uint16Array), 1));
+        const g = new THREE.BufferGeometry(), a = (name, array, size, normalized) => g.setAttribute(name, new THREE.BufferAttribute(array, size, normalized).onUpload(drop));
+        a('position', read(Int16Array, l.pos, l.v, 3, Float32Array, head.scale), 3); a('normal', read(Int8Array, l.nrm, l.v, 3, Int8Array), 4, true); a('uv', read(Int16Array, l.uv, l.v, 2, Int16Array), 2, true);
+        a('boneAt', read(Uint8Array, l.bone, l.v, 4, Uint8Array), 4, true); a('weight', read(Uint8Array, l.weight, l.v, 4, Uint8Array), 4, true);
+        const kind = read(Uint8Array, l.kind, l.v, 2, Uint8Array), index = read(Uint16Array, l.idx, l.t * 3, 1, Uint16Array);
+        const four = new Uint8Array(l.v * 4);
+        for (let i = 0; i < l.v; i++) { four[i * 4] = kind[i * 2]; four[i * 4 + 1] = kind[i * 2 + 1]; }
+        a('kindAt', four, 4, true);
+        // What only cold or wet weather brings out (coat, hat, scarf, hood, umbrella, boots …) goes last, so that on
+        // most days its triangles are not even looked at.
+        const spare = (i) => { const k = kind[index[i] * 2 + 1]; return k > 2 && k < 16; }, first = [], last = [];
+        for (let i = 0; i < index.length; i += 3) (spare(i) ? last : first).push(index[i], index[i + 1], index[i + 2]);
+        g.setIndex(new THREE.BufferAttribute(Uint16Array.from([...first, ...last]), 1));
+        g.userData.plain = first.length;
+        g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.95, 0), 1.3); // nothing is left to work it out from
         return g;
       });
       // Bone transforms as three texels a bone, one row a frame; each clip ends with its first frame again,
@@ -39,17 +54,34 @@ export function loadPeople() {
       const bones = new THREE.DataTexture(data, wide, rows, THREE.RGBAFormat, THREE.HalfFloatType);
       bones.magFilter = bones.minFilter = THREE.LinearFilter;
       bones.needsUpdate = true;
-      const map = new THREE.TextureLoader().load(here(`textures/actor_${p.id}.webp`).href);
-      map.colorSpace = THREE.SRGBColorSpace; map.flipY = false; map.anisotropy = 4;
-      return { ...p, lods, bones, map };
-    }) };
+      const map = new THREE.Texture(), small = quality.detail < 0.9, half_ = { resizeWidth: 512, resizeHeight: 512, resizeQuality: 'medium' };
+      new THREE.ImageBitmapLoader().setOptions({ colorSpaceConversion: 'none', ...(small ? half_ : {}) }).load(here(`textures/actor_${p.id}.webp`).href, (image) => { map.image = image; map.needsUpdate = true; map.onUpdate = () => { image.close(); map.onUpdate = null; }; });
+      map.colorSpace = THREE.SRGBColorSpace; map.flipY = false; map.anisotropy = small ? 1 : 4;
+      people.push({ ...p, lods, bones, map });
+    }
+    return { ...head, clipIndex: Object.fromEntries(head.clips.map(([n], i) => [n, i])), people };
   }));
 }
 
-// Instance attributes: act = clip row, moment 0..1, things worn and carried (bits, see build_people.py), skin tone;
+// Everything about each person on show, seven texels each: where they stand (four columns), act, dyeA and dyeB.
+// One texture for the whole crowd means one upload a frame; a buffer for every mesh would mean over a hundred.
+const ABREAST = 32, ROWS = 32;
+export const FOLK = { size: 28, room: ABREAST * ROWS, array: new Float32Array(ABREAST * ROWS * 28) };
+const folk = new THREE.DataTexture(FOLK.array, ABREAST * 7, ROWS, THREE.RGBAFormat, THREE.FloatType);
+folk.needsUpdate = true;
+export const sendFolk = () => { folk.needsUpdate = true; };
+
+// act = clip row, moment 0..1, things worn and carried (bits, see build_people.py), skin tone;
 // dyeA = top, legs, hair, bag; dyeB = shoes, coat, hat, and the style: pattern + 8 × coat + 32 × shape of the body.
 const SKIN = `
-  attribute vec4 bone, weight, act, dyeB; attribute vec2 kind; uniform highp sampler2D uBones; uniform float uTall;
+  attribute vec4 boneAt, kindAt, weight;
+  #define bone (boneAt * 255.0) // fractions of 255, which graphics cards read directly; plain integers they may not
+  #define kind floor(kindAt.xy * 255.0 + 0.5)
+  uniform highp sampler2D uBones, uFolk; uniform float uTall; uniform int uFirst;
+  vec4 act, dyeA, dyeB; mat4 standing;
+  #define instanceMatrix standing
+  vec4 about(int k) { int i = uFirst + gl_InstanceID; return texelFetch(uFolk, ivec2((i % ${ABREAST}) * 7 + k, i / ${ABREAST}), 0); }
+  void meet() { standing = mat4(about(0), about(1), about(2), about(3)); act = about(4); dyeA = about(5); dyeB = about(6); }
   mat4 skinning() {
     vec2 size = vec2(textureSize(uBones, 0)); float row = (act.x + act.y * CLIP_FRAMES + 0.5) / size.y; mat3x4 m = mat3x4(0.0);
     for (int i = 0; i < BONES_USED; i++) {
@@ -71,15 +103,15 @@ const SKIN = `
   }`;
 
 export function crowdMaterials(person, frames, far) {
-  const share = { uBones: { value: person.bones }, uTall: { value: person.tall } }, defines = { CLIP_FRAMES: frames.toFixed(1), BONES_USED: far ? 1 : 4, ...(far ? { FAR_OFF: 1 } : {}) };
+  const share = { uBones: { value: person.bones }, uTall: { value: person.tall }, uFolk: { value: folk }, uFirst: { value: 0 } }, defines = { CLIP_FRAMES: frames.toFixed(1), BONES_USED: far ? 1 : 4, ...(far ? { FAR_OFF: 1 } : {}) };
   const mat = new THREE.MeshStandardMaterial({ map: person.map, roughness: 1, metalness: 0, alphaTest: 0.42, side: THREE.DoubleSide, shadowSide: THREE.DoubleSide });
   mat.defines = { ...mat.defines, ...defines };
   mat.onBeforeCompile = (s) => {
     Object.assign(s.uniforms, share);
-    s.vertexShader = `${SKIN}\nattribute vec4 dyeA; varying vec3 vWear, vBind; varying float vKind; varying vec2 vStyle;
+    s.vertexShader = `${SKIN}\nvarying vec3 vWear, vBind; varying float vKind; varying vec2 vStyle;
       vec3 dye(float v) { vec3 c = vec3(floor(v / 65536.0), mod(floor(v / 256.0), 256.0), mod(v, 256.0)) / 255.0; return c * c; }
       ${s.vertexShader}`
-      .replace('#include <beginnormal_vertex>', 'mat4 skin = skinning(); vec3 objectNormal = mat3(skin) * normal;')
+      .replace('#include <beginnormal_vertex>', 'meet(); mat4 skin = skinning(); vec3 objectNormal = mat3(skin) * normal;')
       .replace('#include <begin_vertex>', `vec3 transformed = absent() ? vec3(0.0) : (skin * vec4(figure(), 1.0)).xyz; vKind = kind.x; vBind = position; vStyle = vec2(mod(dyeB.w, 8.0), mod(floor(dyeB.w / 8.0), 4.0));
         vWear = kind.x < 0.5 ? vec3(act.w) : kind.x < 1.5 ? dye(dyeA.x) : kind.x < 2.5 ? dye(dyeA.y) : kind.x < 3.5 ? dye(dyeA.z) : kind.x < 4.5 ? dye(dyeB.x) : kind.x < 5.5 ? dye(dyeA.w) : kind.x < 6.5 ? vec3(0.02) : kind.x < 7.5 ? vec3(0.62)
           : kind.x < 8.5 ? (has(10.0) ? vec3(-0.012) : vec3(act.w)) : kind.x < 9.5 ? dye(dyeB.y) : kind.x < 10.5 ? dye(dyeB.z) : dye(dyeA.w);`);
@@ -136,18 +168,20 @@ export function crowdMaterials(person, frames, far) {
   depth.defines = { ...depth.defines, ...defines };
   depth.onBeforeCompile = (s) => {
     Object.assign(s.uniforms, share);
-    s.vertexShader = `${SKIN}\n${s.vertexShader}`.replace('#include <begin_vertex>', 'vec3 transformed = absent() ? vec3(0.0) : (skinning() * vec4(figure(), 1.0)).xyz;');
+    s.vertexShader = `${SKIN}\n${s.vertexShader}`.replace('#include <begin_vertex>', 'meet(); vec3 transformed = absent() ? vec3(0.0) : (skinning() * vec4(figure(), 1.0)).xyz;');
   };
-  return [mat, depth];
+  return [mat, depth, share.uFirst];
 }
 
+const anywhere = new THREE.Sphere(new THREE.Vector3(), 1e5); // or three.js would go through every vertex to find out
 /** A colour as one number, for the dye attributes. */
 export const packed = (c) => (Math.round(Math.sqrt(c.r) * 255) * 256 + Math.round(Math.sqrt(c.g) * 255)) * 256 + Math.round(Math.sqrt(c.b) * 255);
-export const CROWD_ATTRIBUTES = [['act', 4], ['dyeA', 4], ['dyeB', 4]];
-/** Instanced mesh for one person model at one level of detail. */
+/** Instanced mesh for one person model at one level of detail. After the people it shows may come some who only throw
+ *  a shadow with it: because they are behind the camera, or are drawn finer than their shadow needs. */
 export function crowdMesh(person, level, frames, room) {
-  const [mat, depth] = crowdMaterials(person, frames, level === 2), g = person.lods[level], mesh = new THREE.InstancedMesh(g, mat, room);
-  mesh.extra = Object.fromEntries(CROWD_ATTRIBUTES.map(([n, k]) => { const a = new THREE.InstancedBufferAttribute(new Float32Array(room * k), k); g.setAttribute(n, a); return [n, a]; }));
-  Object.assign(mesh, { room, count: 0, frustumCulled: false, castShadow: true, receiveShadow: true, customDepthMaterial: depth });
+  const [mat, depth, first] = crowdMaterials(person, frames, level > 1), mesh = new THREE.InstancedMesh(person.lods[level], mat, 1);
+  mesh.first = first; // where in the texture its people begin
+  Object.assign(mesh, { room, shown: [], hidden: [], count: 0, frustumCulled: false, boundingSphere: anywhere, castShadow: level === 1 || level === 2, receiveShadow: true, customDepthMaterial: depth });
+  castMore(mesh);
   return mesh;
 }

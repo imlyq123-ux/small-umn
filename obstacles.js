@@ -8,7 +8,7 @@ import { sampleRoute } from './actors.js';
 const ROUND = { lamps: 0.12, signals: 0.14, tables: 0.75, kiosks: 0.6, monuments: 1.1, bollards: 0.12, bins: 0.33, cabinets: 0.4, hydrants: 0.16, mail: 0.32, boxes: 0.3, phones: 0.2, flags: 0.1 };
 const CELL = 8, key = (x, z) => Math.floor(x / CELL) * 10007 + Math.floor(z / CELL);
 
-export function createObstacles({ parkedCars, actors, built }) {
+export function createObstacles({ parkedCars, actors, built, data }) {
   const cells = new Map();
   /** A box of half length l along (c, s) and half width w; a disc has l = w = 0 and radius r. */
   const add = (o) => {
@@ -25,6 +25,8 @@ export function createObstacles({ parkedCars, actors, built }) {
     for (const [kind, r] of Object.entries(ROUND)) for (const [x, z] of props[kind] ?? []) add({ x, z, l: 0, w: 0, r, c: 1, s: 0 });
     for (const [x, z, yaw] of props.benches ?? []) add({ x, z, l: 0.85, w: 0.25, r: 0.05, c: Math.cos(yaw), s: -Math.sin(yaw) });
   }).catch(() => {});
+
+  for (const b of data.buildings) for (const s of b.open?.spaces ?? []) for (const [x, z, r] of s.columns) add({ x, z, l: 0, w: 0, r, c: 1, s: 0 });
 
   let parked = false;
   /** cars.js draws every parked car near a point; asked once for the whole campus, it tells where they stand. */

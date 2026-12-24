@@ -1,6 +1,9 @@
 import * as THREE from './vendor/three.module.js';
 import { conditions, installLamps } from './lamplight.js';
 import { SKYLIGHT_PARS, createSkylight, skylightUniforms } from './skylight.js';
+import { onQualityChange, quality } from './quality.js';
+import { SHADOW_PARS, createShadows, shadowUniforms } from './shadows.js';
+import { byRank, createWarmup } from './warmup.js';
 import { createWeather } from './weather.js';
 
 // Daylight for the whole scene: a scattering sky, the sun where it really stands over Minneapolis at
@@ -47,73 +50,25 @@ vec3 CustomToneMapping(vec3 color) {
   return clamp(pow(max(color, 0.0), vec3(2.2)), 0.0, 1.0);
 }`;
 
-const SHADOW = `
-#ifdef USE_SHADOWMAP
-#if NUM_DIR_LIGHT_SHADOWS > 2
-// One sun, three nested shadow maps: around the walker, the block, and the campus.
-float sunCompare(sampler2D map, vec2 uv, float z) { return step(z, unpackRGBAToDepth(texture2D(map, uv))); }
-float sunBox(sampler2D map, vec2 size, vec3 c) { // 3x3 with bilinear weights
-  vec2 t = 1.0 / size, f = fract(c.xy * size + 0.5), uv = c.xy - f * t;
-  float s = 0.0;
-  for (int i = -1; i <= 2; i++) for (int j = -1; j <= 2; j++) {
-    vec2 w = vec2(i == -1 ? 1.0 - f.x : i == 2 ? f.x : 1.0, j == -1 ? 1.0 - f.y : j == 2 ? f.y : 1.0);
-    s += w.x * w.y * sunCompare(map, uv + vec2(i, j) * t, c.z);
-  }
-  return s / 9.0;
-}
-float sunSoft(sampler2D map, vec2 size, vec3 c) { // penumbra widens with distance from what casts it
-  float turn = 6.2832 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-  float texel = SUN_NEAR_SPAN / size.x, gap = 0.0, hits = 0.0;
-  for (int i = 0; i < 8; i++) {
-    float a = float(i) * 2.39996 + turn, r = sqrt((float(i) + 0.5) / 8.0) * 0.22 / SUN_NEAR_SPAN;
-    float d = unpackRGBAToDepth(texture2D(map, c.xy + vec2(cos(a), sin(a)) * r));
-    if (d < c.z) { gap += c.z - d; hits += 1.0; }
-  }
-  // Close to its caster a shadow is as sharp as the map: filtered evenly, so that thin rails do not break into dots.
-  float radius = hits < 0.5 ? 0.0 : clamp(gap / hits * SUN_DEPTH * 0.011, 0.0, 0.4), wide = smoothstep(2.2, 4.5, radius / texel);
-  float s = wide < 1.0 ? sunBox(map, size, c) : 0.0;
-  if (wide > 0.0) {
-    float soft = 0.0;
-    for (int i = 0; i < 14; i++) {
-      float a = float(i) * 2.39996 + turn, r = sqrt((float(i) + 0.5) / 14.0) * radius / SUN_NEAR_SPAN;
-      soft += sunCompare(map, c.xy + vec2(cos(a), sin(a)) * r, c.z);
-    }
-    s = mix(s, soft / 14.0, wide);
-  }
-  return s;
-}
-float sunEdge(vec3 c) { vec2 e = abs(c.xy - 0.5); return c.z > 1.0 ? 0.0 : 1.0 - smoothstep(0.42, 0.49, max(e.x, e.y)); }
-float sunShadow() {
-  vec3 c0 = vDirectionalShadowCoord[0].xyz, c1 = vDirectionalShadowCoord[1].xyz, c2 = vDirectionalShadowCoord[2].xyz;
-  c0.z += directionalLightShadows[0].shadowBias; c1.z += directionalLightShadows[1].shadowBias; c2.z += directionalLightShadows[2].shadowBias;
-  float w0 = sunEdge(c0), w1 = sunEdge(c1), w2 = sunEdge(c2), s = 1.0;
-  if (w0 < 1.0) {
-    if (w1 < 1.0 && w2 > 0.0) s = mix(1.0, sunBox(directionalShadowMap[2], directionalLightShadows[2].shadowMapSize, c2), w2);
-    if (w1 > 0.0) s = mix(s, sunBox(directionalShadowMap[1], directionalLightShadows[1].shadowMapSize, c1), w1);
-  }
-  if (w0 > 0.0) s = mix(s, sunSoft(directionalShadowMap[0], directionalLightShadows[0].shadowMapSize, c0), w0);
-  return s;
-}
-#endif
-#endif`;
-
-const NEAR_HALF = 23, BLOCK_HALF = 95, SHADOW_DEPTH = 1700;
-
 /** Built-in materials pick these up when they compile, so every module gets the same light. */
 function patchShaders() {
-  const C = THREE.ShaderChunk, lampLoop = installLamps(SKYLIGHT_PARS);
-  for (const name of ['physical', 'standard', 'lambert', 'phong', 'toon']) if (THREE.ShaderLib[name]) Object.assign(THREE.ShaderLib[name].uniforms, skylightUniforms);
+  const C = THREE.ShaderChunk, lampLoop = installLamps(`${SHADOW_PARS}${SKYLIGHT_PARS}`);
+  for (const name of ['physical', 'standard', 'lambert', 'phong', 'toon']) if (THREE.ShaderLib[name]) Object.assign(THREE.ShaderLib[name].uniforms, skylightUniforms, shadowUniforms);
   C.tonemapping_pars_fragment = C.tonemapping_pars_fragment.replace(/vec3 CustomToneMapping\(\s*vec3 color\s*\)\s*\{\s*return color;\s*\}/, TONE);
-  C.shadowmap_pars_fragment += SHADOW.replaceAll('SUN_NEAR_SPAN', (NEAR_HALF * 2).toFixed(1)).replace('SUN_DEPTH', SHADOW_DEPTH.toFixed(1));
   const loop = C.lights_fragment_begin.indexOf('#if ( NUM_DIR_LIGHTS > 0 ) && defined( RE_Direct )');
   const end = C.lights_fragment_begin.indexOf('#if ( NUM_RECT_AREA_LIGHTS > 0 )');
   C.lights_fragment_begin = `${C.lights_fragment_begin.slice(0, loop)}
 #if ( NUM_DIR_LIGHTS > 0 ) && defined( RE_Direct )
   DirectionalLight directionalLight = directionalLights[0];
   getDirectionalLightInfo(directionalLight, directLight);
-  #if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 2
-  if (receiveShadow) directLight.color *= sunShadow();
-  #endif
+  if (receiveShadow && true) {
+    #ifdef FLAT_SHADED
+    vec3 umnFacing = geometryNormal;
+    #else
+    vec3 umnFacing = normalize(vNormal);
+    #endif
+    directLight.color *= umnSunShadow(umnAt, (vec4(umnFacing, 0.0) * viewMatrix).xyz);
+  }
   RE_Direct(directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight);
   if (umnNow.z > 0.0) { // edges glow against a low sun
     float edge = pow(1.0 - saturate(dot(geometryNormal, geometryViewDir)), 3.0) * smoothstep(0.1, -0.8, dot(geometryViewDir, directLight.direction));
@@ -151,7 +106,9 @@ if (any(isnan(gl_FragColor.rgb)) || any(isinf(gl_FragColor.rgb))) gl_FragColor.r
   gl_FragColor.rgb = mix(gl_FragColor.rgb, hazeColor, haze);
 }
 #endif
-#if defined( STANDARD ) && defined( OPAQUE ) && defined( UMN_LAMPS )
+#if defined( UMN_MOVES ) && defined( OPAQUE )
+gl_FragColor.a = 2.0; // has a motion of its own
+#elif defined( STANDARD ) && defined( OPAQUE ) && defined( UMN_LAMPS )
 if (umnNow.y > 0.0) { // how much of a mirror this is, for the reflections added at the end; negative, because leaves use alpha for their edges
   float level = smoothstep(0.7, 0.95, (vec4(normal, 0.0) * viewMatrix).y);
   float shine = umnNow.y * level * (1.0 - smoothstep(0.2, 0.5, roughnessFactor));
@@ -181,17 +138,20 @@ if (umnNow.y + umnNow.w > 0.0) {
 }
 #endif`;
   C.fog_fragment = '';
+  C.worldpos_vertex = C.worldpos_vertex.replace(/^#if .*/, '#if 1'); // modules read worldPosition, which three only offers to its own shadows
 }
 patchShaders();
 
 const TRIANGLE = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));
 const FULL = 'varying vec2 vUv; void main() { vUv = position.xy * 0.5 + 0.5; gl_Position = vec4(position.xy, 0.0, 1.0); }';
+const screenPasses = [];
 function screenPass(uniforms, fragmentShader, extra = {}) {
   const material = new THREE.ShaderMaterial({ uniforms, vertexShader: FULL, fragmentShader, depthTest: false, depthWrite: false, ...extra });
   const mesh = new THREE.Mesh(TRIANGLE, material);
   mesh.frustumCulled = false;
   const scene = new THREE.Scene(), camera = new THREE.Camera();
   scene.add(mesh);
+  screenPasses.push({ scene, camera });
   return { uniforms, material, render(renderer, target) { renderer.setRenderTarget(target); renderer.render(scene, camera); } };
 }
 
@@ -254,8 +214,8 @@ function createSky(renderer) {
     cloud: { value: 0.5 }, night: { value: 0 }, time: { value: 0 }, haze: { value: new THREE.Color() }, hazeAmount: { value: 0 }
   };
   const material = new THREE.ShaderMaterial({
-    uniforms, side: THREE.BackSide, depthWrite: false, depthTest: false, fog: false,
-    vertexShader: 'varying vec3 vDir; void main() { vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+    uniforms, side: THREE.BackSide, depthWrite: false, fog: false, // drawn last, where nothing else is
+    vertexShader: 'varying vec3 vDir; void main() { vDir = position; gl_Position = (projectionMatrix * modelViewMatrix * vec4(position, 1.0)).xyww; }',
     fragmentShader: `
       uniform sampler2D sky; uniform vec3 sunDir, sunLight, skyLight, haze; uniform float cloud, night, time, hazeAmount; varying vec3 vDir;
       float h(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
@@ -299,7 +259,7 @@ function createSky(renderer) {
       }`
   });
   const mesh = new THREE.Mesh(new THREE.SphereGeometry(1000, 32, 20), material);
-  mesh.renderOrder = -100;
+  mesh.renderOrder = 1000;
   mesh.frustumCulled = false;
 
   /** Re-renders the sky and returns its light (skylight.js adds what the ground sends back): probe coefficients, mean colour and horizon colour. */
@@ -338,45 +298,55 @@ function createSky(renderer) {
 /** For measuring: name one pass here (contact, bloom, reflections, meter) and it is left out. */
 const profile = { skip: '', names: ['contact', 'bloom', 'reflections', 'meter'], conditions };
 
+/** Samples per pixel at edges, and samples for the contact shading. */
+// Below high, successive frames each sample the scene a little differently and are gathered into one
+// picture (gather): smoother edges than four samples a pixel, for less than half the work.
+const FINISH = { high: { edges: 4, contact: 15, gather: false }, medium: { edges: 0, contact: 10, gather: true }, low: { edges: 0, contact: 0, gather: true } };
+
 /** Contact shading from depth, a touch of bloom, then exposure and tone. */
 function createFinish(renderer) {
   const size = new THREE.Vector2();
   const half = { type: THREE.HalfFloatType, depthBuffer: false };
-  const main = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4 });
+  const main = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: FINISH[quality.level].edges });
   main.depthTexture = new THREE.DepthTexture(4, 4, THREE.UnsignedIntType);
-  const ao = new THREE.WebGLRenderTarget(4, 4, { depthBuffer: false });
+  const ao = new THREE.WebGLRenderTarget(4, 4, { ...half, format: THREE.RGFormat }); // shade, and how far away it was seen
+  const small = new THREE.WebGLRenderTarget(4, 4, { depthBuffer: false }); // the finished image before it is enlarged
   const bloomA = new THREE.WebGLRenderTarget(4, 4, half), bloomB = new THREE.WebGLRenderTarget(4, 4, half);
   const shared = {
     depth: { value: main.depthTexture }, inverseProjection: { value: new THREE.Matrix4() }, projection: { value: new THREE.Matrix4() },
     texel: { value: new THREE.Vector2() }, reach: { value: 1.5 }
   };
   const VIEW = `uniform sampler2D depth; uniform mat4 inverseProjection, projection; uniform vec2 texel; uniform float reach; varying vec2 vUv;
-    vec3 viewAt(vec2 uv) { vec4 p = inverseProjection * vec4(vec3(uv, texture2D(depth, uv).r) * 2.0 - 1.0, 1.0); return p.xyz / p.w; }`;
+    vec3 viewAt(vec2 uv) { vec4 p = inverseProjection * vec4(vec3(uv, texture2D(depth, uv).r) * 2.0 - 1.0, 1.0); return p.xyz / p.w; }
+    float away(vec2 uv) { float z = texture2D(depth, uv).r * 2.0 - 1.0; return -(inverseProjection[2][2] * z + inverseProjection[3][2]) / (inverseProjection[2][3] * z + inverseProjection[3][3]); }`;
   const occlude = screenPass(shared, `${VIEW}
     void main() {
-      float z = texture2D(depth, vUv).r;
-      if (z >= 1.0) { gl_FragColor = vec4(1.0); return; }
-      vec3 p = viewAt(vUv);
-      vec3 l = p - viewAt(vUv - vec2(texel.x, 0.0)), r = viewAt(vUv + vec2(texel.x, 0.0)) - p;
-      vec3 b = p - viewAt(vUv - vec2(0.0, texel.y)), t = viewAt(vUv + vec2(0.0, texel.y)) - p;
+      // At half size a pixel's centre lies on the corner between four depth pixels, and rounding picks
+      // now one, now the other: whole rows then see the same depth twice and draw a line. Pick one.
+      vec2 size = vec2(textureSize(depth, 0)), spot = (floor(vUv * size - 0.5) + 0.5) / size;
+      float z = texture2D(depth, spot).r;
+      if (z >= 1.0) { gl_FragColor = vec4(1.0, 60000.0, 0.0, 1.0); return; }
+      vec3 p = viewAt(spot);
+      vec3 l = p - viewAt(spot - vec2(texel.x, 0.0)), r = viewAt(spot + vec2(texel.x, 0.0)) - p;
+      vec3 b = p - viewAt(spot - vec2(0.0, texel.y)), t = viewAt(spot + vec2(0.0, texel.y)) - p;
       vec3 n = normalize(cross(dot(l, l) < dot(r, r) ? l : r, dot(b, b) < dot(t, t) ? b : t));
       vec4 edge = projection * vec4(p + vec3(reach, 0.0, 0.0), 1.0), mid = projection * vec4(p, 1.0);
       float span = min(abs(edge.x / edge.w - mid.x / mid.w) * 0.5, 0.18);
-      if (span < texel.x * 1.5) { gl_FragColor = vec4(1.0); return; }
+      if (span < texel.x * 1.5) { gl_FragColor = vec4(1.0, min(-p.z, 60000.0), 0.0, 1.0); return; }
       float turn = 6.2832 * fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715)))), sum = 0.0;
-      const int N = 15;
+      const int N = CONTACT;
       float fine = 0.0;
       for (int i = 0; i < N; i++) { // two in five look close by, for feet, wheels, table legs and the foot of a wall
         bool close = i % 5 > 2;
-        float size = close ? 0.24 : 1.0, k = (float(i) + 0.5) / float(N), a = float(i) * 2.39996 + turn, far = reach * size;
-        if (span * size < texel.x * 1.5) continue;
-        vec3 q = viewAt(vUv + vec2(cos(a), sin(a) * texel.y / texel.x) * span * size * k) - p;
-        float d2 = dot(q, q), got = max(dot(q, n) - (0.0006 * abs(p.z) + 0.015) * (close ? 0.45 : 1.0), 0.0) / (d2 + 0.02 * size * size) * sqrt(d2) * max(1.0 - d2 / (far * far), 0.0);
+        float scale = close ? 0.24 : 1.0, k = (float(i) + 0.5) / float(N), a = float(i) * 2.39996 + turn, far = reach * scale;
+        if (span * scale < texel.x * 1.5) continue;
+        vec3 q = viewAt(spot + vec2(cos(a), sin(a) * texel.y / texel.x) * span * scale * k) - p;
+        float d2 = dot(q, q), got = max(dot(q, n) - (0.0006 * abs(p.z) + 0.015) * (close ? 0.45 : 1.0), 0.0) / (d2 + 0.02 * scale * scale) * sqrt(d2) * max(1.0 - d2 / (far * far), 0.0);
         if (close) fine += got; else sum += got;
       }
-      float shut = clamp(2.5 * sum / 9.0, 0.0, 0.85), tight = clamp(1.7 * fine / 6.0, 0.0, 0.7);
-      gl_FragColor = vec4(vec3((1.0 - shut) * (1.0 - tight)), 1.0);
-    }`);
+      float shut = clamp(2.5 * sum / (0.6 * float(N)), 0.0, 0.85), tight = clamp(1.7 * fine / (0.4 * float(N)), 0.0, 0.7);
+      gl_FragColor = vec4((1.0 - shut) * (1.0 - tight), min(-p.z, 60000.0), 0.0, 1.0);
+    }`, { defines: { CONTACT: FINISH[quality.level].contact || 5 } });
   const bright = screenPass({ image: { value: main.texture }, limit: { value: 6 } }, `uniform sampler2D image; uniform float limit; varying vec2 vUv;
     void main() { vec3 c = min(texture2D(image, vUv).rgb, 40.0); float l = max(c.r, max(c.g, c.b)); gl_FragColor = vec4(c * smoothstep(limit, limit * 2.0, l), 1.0); }`);
   const blur = screenPass({ image: { value: null }, step: { value: new THREE.Vector2() } }, `uniform sampler2D image; uniform vec2 step; varying vec2 vUv;
@@ -431,20 +401,27 @@ function createFinish(renderer) {
       gl_FragColor = vec4(mix(texture2D(before, vec2(0.5)).r, sum / w, pace), 0.0, 0.0, 1.0);
     }`);
   const finish = screenPass({
-    image: { value: main.texture }, occlusion: { value: ao.texture }, bloom: { value: bloomB.texture }, mirrored: { value: reflections.texture }, level: { value: null }, adapt: { value: 0 }, glow: { value: 0.08 }, strength: { value: 1 },
+    image: { value: main.texture }, occlusion: { value: ao.texture }, bloom: { value: bloomB.texture }, mirrored: { value: reflections.texture }, level: { value: null }, adapt: { value: 0 }, glow: { value: 0.08 }, strength: { value: 1 }, toneMappingExposure: { value: 1 }, marked: { value: 0 },
     night: { value: 0 }, wet: { value: 0 }, sheen: { value: new THREE.Color() }, toWorld: { value: new THREE.Matrix4() }, ...shared
-  }, `uniform sampler2D image, occlusion, bloom, mirrored, level; uniform float adapt, glow, strength, night, wet; uniform vec3 sheen; uniform mat4 toWorld; ${VIEW}
+  }, `uniform sampler2D image, occlusion, bloom, mirrored, level; uniform float adapt, glow, strength, night, wet; uniform vec3 sheen; uniform mat4 toWorld; uniform float toneMappingExposure, marked; ${VIEW}${TONE}
     void main() {
       vec4 c = texture2D(image, vUv);
-      float here = -viewAt(vUv).z, sum = 0.0, w = 0.0; vec4 hit = vec4(0.0);
-      for (int i = -1; i <= 2; i++) for (int j = -1; j <= 2; j++) { // undo the half-size pattern without crossing edges
-        vec2 uv = vUv + (vec2(i, j) - 0.5) * texel * 2.0;
-        float k = 1.0 / (0.02 + abs(-viewAt(uv).z - here) / max(here * 0.02, 0.05));
-        sum += k * texture2D(occlusion, uv).r; w += k;
-        if (wet > 0.0) hit += k * texture2D(mirrored, uv);
+      float sum = 1.0, w = 1.0; vec4 hit = vec4(0.0);
+      if (strength > 0.0 || wet > 0.0) {
+        float here = away(vUv), near = 1.0 / max(here * 0.02, 0.05);
+        sum = w = 0.0;
+        for (int i = -1; i <= 2; i++) for (int j = -1; j <= 2; j++) { // undo the half-size pattern without crossing edges
+          vec2 uv = vUv + (vec2(i, j) - 0.5) * texel * 2.0, o = texture2D(occlusion, uv).rg;
+          float k = 1.0 / (0.02 + abs(o.g - here) * near);
+          sum += k * o.r; w += k;
+          if (wet > 0.0) hit += k * texture2D(mirrored, uv);
+        }
       }
       float light = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));
-      c.rgb *= mix(1.0, sum / w, strength * (1.0 - 0.45 * smoothstep(0.3, 2.5, light))); // sunlit faces are filled less by shade
+      // Alpha from 0 to 1 is how much contact shading a surface takes. Grass takes little: its blades, drawn
+      // only near the viewer, would shade each other into a dark patch that walks along.
+      float takes = c.a < 0.0 ? 1.0 : min(c.a, 1.0);
+      c.rgb *= mix(1.0, sum / w, takes * strength * (1.0 - 0.45 * smoothstep(0.3, 2.5, light))); // sunlit faces are filled less by shade
       if (wet > 0.0 && c.a < -0.02) {
         float smoothness = min(-c.a, 1.0);
         vec3 p = viewAt(vUv), up = normalize(vec3(toWorld[0].y, toWorld[1].y, toWorld[2].y));
@@ -458,16 +435,103 @@ function createFinish(renderer) {
         float seen = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722)) * toneMappingExposure;
         c.rgb = mix(c.rgb, dot(c.rgb, vec3(0.2, 0.6, 0.2)) * vec3(0.86, 0.95, 1.14), night * 0.6 * (1.0 - smoothstep(0.004, 0.07, seen)));
       }
-      gl_FragColor = c;
-      #include <tonemapping_fragment>
-      #include <colorspace_fragment>
+      c.rgb = CustomToneMapping(c.rgb); // done here, not by three, because it may not be the last step
+      gl_FragColor.rgb = mix(pow(c.rgb, vec3(0.41666)) * 1.055 - 0.055, c.rgb * 12.92, vec3(lessThanEqual(c.rgb, vec3(0.0031308))));
       gl_FragColor.rgb += (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0;
-      gl_FragColor.a = 1.0;
+      gl_FragColor.a = marked > 0.5 && c.a > 1.5 ? 0.0 : 1.0; // tells gather that this moves by itself; on the page itself it would be a hole
+    }`, { toneMapped: false, blending: THREE.NoBlending });
+
+  // Enlarges the finished image to the screen: a cubic filter that keeps edges crisp without ringing, then a
+  // little sharpening where the picture is soft and none where it already has contrast.
+  const enlarge = screenPass({ image: { value: small.texture }, size: { value: new THREE.Vector2() }, sharp: { value: 0.35 } }, `uniform sampler2D image; uniform vec2 size; uniform float sharp; varying vec2 vUv;
+    void main() {
+      vec2 p = vUv * size, mid = floor(p - 0.5) + 0.5, f = p - mid;
+      vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f)), w1 = 1.0 + f * f * (-2.5 + 1.5 * f), w2 = f * (0.5 + f * (2.0 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f);
+      vec2 w12 = w1 + w2, a = (mid - 1.0) / size, b = (mid + w2 / w12) / size, d = (mid + 2.0) / size;
+      vec3 up = texture2D(image, vec2(b.x, a.y)).rgb, left = texture2D(image, vec2(a.x, b.y)).rgb, here = texture2D(image, b).rgb, right = texture2D(image, vec2(d.x, b.y)).rgb, down = texture2D(image, vec2(b.x, d.y)).rgb;
+      float k0 = w12.x * w0.y, k1 = w0.x * w12.y, k2 = w12.x * w12.y, k3 = w3.x * w12.y, k4 = w12.x * w3.y;
+      vec3 c = (up * k0 + left * k1 + here * k2 + right * k3 + down * k4) / (k0 + k1 + k2 + k3 + k4);
+      vec3 low = min(here, min(min(up, down), min(left, right))), high = max(here, max(max(up, down), max(left, right)));
+      float room = clamp(1.0 - 1.6 * dot(high - low, vec3(0.3, 0.6, 0.1)), 0.0, 1.0);
+      c += (c - (up + down + left + right) * 0.25) * sharp * room;
+      gl_FragColor = vec4(clamp(c, low, high) + (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0, 1.0);
     }`);
+  // One picture out of many frames. Each pixel looks up where it was a frame ago, keeps what it saw then as far as
+  // that is still among the colours about it now, and adds this frame's nearest sample.
+  const past = [new THREE.WebGLRenderTarget(4, 4, half), new THREE.WebGLRenderTarget(4, 4, half)];
+  const gather = screenPass({
+    image: { value: small.texture }, before: { value: null }, size: { value: new THREE.Vector2() }, wide: { value: new THREE.Vector2() }, jitter: { value: new THREE.Vector2() }, toThen: { value: new THREE.Matrix4() }, fresh: { value: 1 }, ...shared
+  }, `uniform sampler2D image, before; uniform vec2 size, wide, jitter; uniform mat4 toThen; uniform float fresh; ${VIEW}
+    vec3 split(vec3 c) { return vec3(dot(c, vec3(0.25, 0.5, 0.25)), 0.5 * (c.r - c.b), dot(c, vec3(-0.25, 0.5, -0.25))); }
+    vec3 join(vec3 c) { return vec3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z); }
+    void main() {
+      vec2 p = vUv * size + jitter, mid = floor(p) + 0.5;
+      vec3 sum = vec3(0.0), m1 = vec3(0.0), m2 = vec3(0.0), low = vec3(9.0), high = vec3(-9.0); float w = 0.0, best = 0.0, self = 0.0;
+      for (int i = -1; i <= 1; i++) for (int j = -1; j <= 1; j++) {
+        vec2 q = mid + vec2(i, j), d = q - p;
+        vec4 t = texelFetch(image, ivec2(clamp(q, vec2(0.0), size - 1.0)), 0);
+        vec3 c = split(t.rgb);
+        float k = exp(-3.0 * dot(d, d));
+        self = max(self, (1.0 - t.a) * step(dot(d, d), 1.3));
+        sum += c * k; w += k; best = max(best, k);
+        m1 += c; m2 += c * c; low = min(low, c); high = max(high, c);
+      }
+      vec3 now = sum / w;
+      if (fresh > 0.5) { gl_FragColor = vec4(join(now), self); return; }
+      // Follow whatever stands nearest here, so that edges move with the thing and not with its background.
+      vec2 at = mid / size; float z = texture2D(depth, at).r;
+      for (int i = 0; i < 4; i++) { vec2 q = at + (vec2(i & 1, i >> 1) * 2.0 - 1.0) * texel; float d = texture2D(depth, q).r; if (d < z) z = d; }
+      vec4 was = toThen * vec4(vUv * 2.0 - 1.0, z * 2.0 - 1.0, 1.0);
+      vec2 uv = was.xy / was.w * 0.5 + 0.5;
+      if (was.w <= 0.0 || any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) { gl_FragColor = vec4(join(now), self); return; }
+      vec2 g = uv * wide, c0 = floor(g - 0.5) + 0.5, f = g - c0; // cubic, or walking would blur the picture away
+      vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f)), w1 = 1.0 + f * f * (-2.5 + 1.5 * f), w2 = f * (0.5 + f * (2.0 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f), w12 = w1 + w2;
+      vec2 a = (c0 - 1.0) / wide, b = (c0 + w2 / w12) / wide, e = (c0 + 2.0) / wide;
+      float k0 = w12.x * w0.y, k1 = w0.x * w12.y, k2 = w12.x * w12.y, k3 = w3.x * w12.y, k4 = w12.x * w3.y;
+      vec3 old = split((texture2D(before, vec2(b.x, a.y)).rgb * k0 + texture2D(before, vec2(a.x, b.y)).rgb * k1 + texture2D(before, b).rgb * k2 + texture2D(before, vec2(e.x, b.y)).rgb * k3 + texture2D(before, vec2(b.x, e.y)).rgb * k4) / (k0 + k1 + k2 + k3 + k4));
+      float moved = length((uv - vUv) * wide), still = 1.0 - smoothstep(0.1, 1.0, moved);
+      m1 /= 9.0; vec3 dev = sqrt(max(m2 / 9.0 - m1 * m1, 0.0)) * (1.25 + still) + 0.002 + vec3(0.06, 0.03, 0.03) * still; // a still view may remember masts thinner than a pixel
+      vec3 lo = max(low - 0.06 * still, m1 - dev), hi = min(high + 0.06 * still, m1 + dev), kept = clamp(old, min(lo, hi), max(lo, hi));
+      float ran = texture2D(before, uv).a, change = clamp(abs(old.x - kept.x) * 4.0, 0.0, 1.0);
+      // Looked up again and again at odd places, thin bars wash out: the faster the picture goes by, the less of the past.
+      float mixIn = clamp((0.09 + 0.06 * min(moved, 1.0) + 0.12 * change) * mix(0.35, 1.0, best), 0.02, 1.0);
+      mixIn = max(max(mixIn, 0.62 * smoothstep(0.7, 4.0, moved)), 0.85 * max(self, ran)); // what moves by itself has no past here, nor has the place it has just left
+      gl_FragColor = vec4(max(join(mix(kept, now, mixIn)), 0.0), self);
+    }`);
+  const show = screenPass({ image: { value: null }, texel: { value: new THREE.Vector2() }, sharp: { value: 0.42 } }, `uniform sampler2D image; uniform vec2 texel; uniform float sharp; varying vec2 vUv;
+    void main() {
+      vec3 c = texture2D(image, vUv).rgb, n = texture2D(image, vUv + vec2(0.0, texel.y)).rgb, s = texture2D(image, vUv - vec2(0.0, texel.y)).rgb, e = texture2D(image, vUv + vec2(texel.x, 0.0)).rgb, w = texture2D(image, vUv - vec2(texel.x, 0.0)).rgb;
+      vec3 low = min(c, min(min(n, s), min(e, w))), high = max(c, max(max(n, s), max(e, w)));
+      c += (c - (n + s + e + w) * 0.25) * sharp;
+      gl_FragColor = vec4(clamp(c, low, high) + (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0, 1.0);
+    }`);
+  const HALTON = Array.from({ length: 16 }, (_, i) => [2, 3].map((b) => { let f = 1, r = 0; for (let k = i + 1; k > 0; k = Math.floor(k / b)) { f /= b; r += f * (k % b); } return r - 0.5; }));
+  const then = new THREE.Matrix4(), kept = new THREE.Matrix4(), full = new THREE.Vector2();
+  const lastPlace = new THREE.Vector3();
+  let frame = 0, lastEye = null, lastAt = 0, lastLight = 0, shift = HALTON[0];
+  /** Moves the picture by part of a pixel for this frame; call restore afterwards. */
+  function shake(camera) {
+    shift = HALTON[frame++ % 16];
+    kept.copy(camera.projectionMatrix);
+    const e = camera.projectionMatrix.elements, x = (2 * shift[0]) / size.x, y = (2 * shift[1]) / size.y;
+    for (const c of [0, 4, 8, 12]) { e[c] += e[c + 3] * x; e[c + 1] += e[c + 3] * y; }
+    camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
+  }
+  function restore(camera) { camera.projectionMatrix.copy(kept); camera.projectionMatrixInverse.copy(kept).invert(); }
+
+  onQualityChange(() => {
+    const { edges, contact } = FINISH[quality.level];
+    lastEye = null;
+    main.samples = edges; main.dispose();
+    if (contact) { occlude.material.defines.CONTACT = contact; occlude.material.needsUpdate = true; }
+  });
 
   let turn = 0, was = 0, scale = 0;
-  function render(scene, view, night) {
+  function render(scene, view, night, share) {
     renderer.getDrawingBufferSize(size);
+    const { gather: many } = FINISH[quality.level], whole = share > 0.99 && !many, { camera } = view;
+    full.copy(size);
+    if (!whole) size.multiplyScalar(share).ceil();
     if (main.width !== size.x || main.height !== size.y) {
       main.setSize(size.x, size.y);
       reflections.setSize(Math.ceil(size.x / 2), Math.ceil(size.y / 2));
@@ -475,23 +539,27 @@ function createFinish(renderer) {
       for (const t of [bloomA, bloomB]) t.setSize(Math.ceil(size.x / 4), Math.ceil(size.y / 4));
       shared.texel.value.set(1 / size.x, 1 / size.y);
     }
+    if (many) { camera.updateMatrixWorld(); shake(camera); view.outside.visible = false; } // rain crosses a pixel in one frame, so it is drawn at the end
     renderer.setRenderTarget(main);
-    renderer.render(scene, view.camera);
+    renderer.render(scene, camera);
     shared.projection.value.copy(view.camera.projectionMatrix);
     shared.inverseProjection.value.copy(view.camera.projectionMatrixInverse);
     finish.uniforms.toWorld.value.copy(view.camera.matrixWorld);
     shared.reach.value = view.mode === 'walk' ? 1.7 : THREE.MathUtils.clamp(14 / view.pxPerMetre, 2, 9);
     const { skip } = profile;
-    if (skip !== 'contact') occlude.render(renderer, ao);
+    const contact = FINISH[quality.level].contact > 0 && skip !== 'contact', glow = quality.effects > 0 && skip !== 'bloom';
+    finish.uniforms.strength.value = contact ? 1 : 0;
+    if (contact) occlude.render(renderer, ao);
     bright.uniforms.limit.value = night ? 0.22 : 7;
-    if (skip !== 'bloom') {
+    if (glow) {
       bright.render(renderer, bloomA);
       blur.uniforms.image.value = bloomA.texture; blur.uniforms.step.value.set(4 / size.x, 0); blur.render(renderer, bloomB);
       blur.uniforms.image.value = bloomB.texture; blur.uniforms.step.value.set(0, 4 / size.y); blur.render(renderer, bloomA);
     }
     finish.uniforms.bloom.value = bloomA.texture;
-    finish.uniforms.glow.value = night ? 0.1 : 0.06;
-    if (finish.uniforms.wet.value > 0 && skip !== 'reflections') { reflect.uniforms.toWorld.value.copy(view.camera.matrixWorld); reflect.render(renderer, reflections); }
+    finish.uniforms.glow.value = !glow ? 0 : night ? 0.1 : 0.06;
+    finish.uniforms.wet.value = quality.effects > 0 && skip !== 'reflections' ? finish.wet : 0;
+    if (finish.uniforms.wet.value > 0) { reflect.uniforms.toWorld.value.copy(view.camera.matrixWorld); reflect.render(renderer, reflections); }
     const walk = view.mode === 'walk', fresh = view.now - was > 400 || scale !== renderer.toneMappingExposure; // just arrived, or the light has changed
     finish.uniforms.adapt.value = walk ? (night ? 0.4 : 1 - 0.6 * finish.golden) : 0; // dusk should look like dusk
     if (walk && skip !== 'meter') {
@@ -500,10 +568,36 @@ function createFinish(renderer) {
       turn = 1 - turn; meter.render(renderer, memory[turn]);
     }
     finish.uniforms.level.value = memory[turn].texture;
-    finish.render(renderer, null);
+    finish.uniforms.toneMappingExposure.value = renderer.toneMappingExposure;
+    finish.uniforms.marked.value = many ? 1 : 0;
+    if (whole) { finish.render(renderer, null); return; }
+    if (small.width !== size.x || small.height !== size.y) small.setSize(size.x, size.y);
+    finish.render(renderer, small);
+    if (!many) {
+      enlarge.uniforms.size.value.copy(size);
+      enlarge.render(renderer, null);
+      return;
+    }
+    const g = gather.uniforms;
+    if (past[0].width !== full.x || past[0].height !== full.y) { for (const t of past) t.setSize(full.x, full.y); lastEye = null; }
+    restore(camera);
+    g.fresh.value = lastEye !== camera || view.now - lastAt > 400 || lastPlace.distanceTo(camera.position) > (view.mode === 'walk' ? 3 : 60) || lastLight !== renderer.toneMappingExposure ? 1 : 0; // a jump or another hour: nothing seen before is of use
+    lastPlace.copy(camera.position); lastLight = renderer.toneMappingExposure;
+    // Where a place on the still picture was: undo this camera, apply the last one. Depth is unchanged by the shake.
+    g.toThen.value.copy(then).multiply(camera.matrixWorld).multiply(camera.projectionMatrixInverse);
+    then.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    g.size.value.copy(size); g.wide.value.copy(full); g.jitter.value.set(shift[0], shift[1]);
+    g.before.value = past[0].texture;
+    gather.render(renderer, past[1]);
+    past.reverse();
+    lastEye = camera; lastAt = view.now;
+    show.uniforms.image.value = past[0].texture; show.uniforms.texel.value.set(1 / full.x, 1 / full.y);
+    show.render(renderer, null);
+    view.outside.visible = true;
+    view.over(main.depthTexture, camera);
   }
-  const set = (dark, wet, sheen, golden) => { finish.golden = golden; finish.uniforms.night.value = dark; finish.uniforms.wet.value = wet; finish.uniforms.sheen.value.copy(sheen); };
-  return { render, set, target: main };
+  const set = (dark, wet, sheen, golden) => { finish.golden = golden; finish.uniforms.night.value = dark; finish.wet = wet; finish.uniforms.sheen.value.copy(sheen); };
+  return { render, set, target: main, small, shakes: () => FINISH[quality.level].gather };
 }
 
 // --------------------------------------------------------------------------- downtown
@@ -584,23 +678,18 @@ const WEATHER = { // share of the sky covered, brightness of the grey, haze per 
 
 const NIGHT_EXPOSURE = 14;
 
-export function createAtmosphere(scene, renderer) {
+/** roots(): what stands still and what moves, for the shadows (shadows.js). */
+export function createAtmosphere(scene, renderer, roots) {
   renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.toneMapping = THREE.CustomToneMapping;
+  renderer.setOpaqueSort(byRank);
   const plain = new URLSearchParams(location.search).get('post') === 'off' || !renderer.extensions.has('EXT_color_buffer_float');
   const finish = plain ? null : createFinish(renderer);
 
   const probe = new THREE.LightProbe();
-  // Only the first light shines. The other two carry the wider shadow maps (see SHADOW above).
-  const suns = [2048, 2048, 4096].map((size) => {
-    const l = new THREE.DirectionalLight(0xffffff, 0);
-    l.castShadow = true;
-    l.shadow.mapSize.set(size, size);
-    l.shadow.autoUpdate = false;
-    scene.add(l, l.target);
-    return l;
-  });
+  const daylight = new THREE.DirectionalLight(0xffffff, 0);
+  scene.add(daylight, daylight.target);
+  const shadows = createShadows(scene, renderer, roots);
   const sky = createSky(renderer), skyline = createSkyline();
   scene.add(skyline.mesh);
   const pmrem = new THREE.PMREMGenerator(renderer);
@@ -609,10 +698,10 @@ export function createAtmosphere(scene, renderer) {
   const parchment = new THREE.Color('#dfd8c8');
   scene.background = parchment;
   const sunDir = new THREE.Vector3(0, 1, 0), lightDir = new THREE.Vector3(0, 1, 0);
-  const anchors = suns.map(() => ({ at: new THREE.Vector3(Infinity, 0, 0), half: 0 }));
   const weatherNow = createWeather();
   scene.add(weatherNow.group);
-  let mode = null, skylight = null, night = 0, lamps = 0, stale = true, haze = null;
+  const warmup = createWarmup(scene, renderer, () => finish?.target ?? null, () => [daylight, probe]);
+  let skylight = null, night = 0, lamps = 0, haze = null;
 
   function set(hours, weather) {
     sunDirection(hours, sunDir);
@@ -655,8 +744,8 @@ export function createAtmosphere(scene, renderer) {
     env = pmrem.fromEquirectangular(sky.target.texture);
     scene.environment = env.texture;
     const peak = Math.max(light.r, light.g, light.b, 1e-4);
-    suns[0].color.copy(light).multiplyScalar(1 / peak);
-    suns[0].intensity = peak;
+    daylight.color.copy(light).multiplyScalar(1 / peak);
+    daylight.intensity = peak;
 
     u.sunLight.value.copy(sun);
     u.skyLight.value.setRGB(got.down.x / Math.PI, got.down.y / Math.PI, got.down.z / Math.PI);
@@ -675,31 +764,16 @@ export function createAtmosphere(scene, renderer) {
     const adapted = (0.44 + 0.2 * w.overcast) * Math.pow(0.34 / scene_, 0.72);
     renderer.toneMappingExposure = Math.min(adapted * (1 - 0.3 * golden) * (1 - 0.2 * dusk) * (weather === 'snow' ? 1.14 : 1), NIGHT_EXPOSURE); // a low sun is dimmer than noon and should look it
     finish?.set(night, conditions[1], haze.color, golden);
-    stale = true;
-  }
-
-  /** Points one of the shadow maps at a square around a point, in whole texels so edges do not crawl. */
-  function frame(i, centre, half) {
-    const light = suns[i], c = light.shadow.camera, texel = (half * 2) / light.shadow.mapSize.x;
-    const right = new THREE.Vector3(0, 1, 0).cross(lightDir).normalize(), upward = new THREE.Vector3().crossVectors(lightDir, right);
-    const at = new THREE.Vector3(), a = Math.round(centre.dot(right) / texel) * texel, b = Math.round(centre.dot(upward) / texel) * texel;
-    at.addScaledVector(right, a).addScaledVector(upward, b).addScaledVector(lightDir, centre.dot(lightDir));
-    light.target.position.copy(at);
-    light.position.copy(at).addScaledVector(lightDir, SHADOW_DEPTH * 0.65);
-    light.target.updateMatrixWorld();
-    light.updateMatrixWorld();
-    c.left = c.bottom = -half; c.right = c.top = half; c.near = 0; c.far = SHADOW_DEPTH;
-    c.updateProjectionMatrix();
-    light.shadow.bias = -(0.02 + texel * 0.6) / SHADOW_DEPTH;
-    light.shadow.normalBias = 0.012 + texel * 1.1;
-    light.shadow.needsUpdate = true;
-    anchors[i].at.copy(centre); anchors[i].half = half;
+    daylight.position.copy(lightDir);
+    daylight.updateMatrixWorld();
+    shadows.set(lightDir);
+    scene.fog = haze;
   }
 
   function update(view) {
+    view.fallRatio = finish?.shakes() ? renderer.getPixelRatio() : view.drawnRatio; // drawn over the finished picture, or in it
     weatherNow.update(view);
     const walk = view.mode === 'walk';
-    if (view.mode !== mode) { mode = view.mode; stale = true; }
     // The map keeps the fog switched on but empty: adding or removing it would recompile every shader.
     scene.fog = haze;
     haze.density = walk ? haze.reach : 0;
@@ -707,44 +781,37 @@ export function createAtmosphere(scene, renderer) {
     sky.mesh.visible = skyline.mesh.visible = walk;
     if (walk) {
       sky.mesh.position.copy(view.camera.position);
+      sky.mesh.updateMatrixWorld();
       sky.uniforms.time.value = view.now / 1000;
-      const ahead = view.camera.getWorldDirection(new THREE.Vector3()).setY(0).normalize();
-      const near = view.eye.clone().addScaledVector(ahead, NEAR_HALF * 0.55); // spend the sharp map on what is in view
-      frame(0, near, NEAR_HALF);
-      if (stale || anchors[1].at.distanceTo(view.eye) > 16) frame(1, view.eye, BLOCK_HALF);
-      if (stale || anchors[2].at.distanceTo(view.eye) > 160) frame(2, view.eye, 950);
-    } else {
-      // Fit a map to what is on screen, with a margin so that panning does not redraw it each frame.
-      const seen = (Math.max(window.innerWidth, window.innerHeight * 1.8) / view.pxPerMetre) * 0.62;
-      const half = Math.min(1500, 60 * Math.pow(1.5, Math.ceil(Math.log(seen / 60) / Math.log(1.5))) * 1.35);
-      const a = anchors[2];
-      if (stale || half !== a.half || (half < 1500 && a.at.distanceTo(view.eye) > half * 0.22)) {
-        frame(2, half < 1500 ? view.eye : new THREE.Vector3(), half);
-        for (const i of [0, 1]) frame(i, new THREE.Vector3(0, -5000, 0), 1); // unused
-      }
     }
-    stale = false;
+    shadows.update(view);
   }
 
-  function render(view) {
-    if (finish) finish.render(scene, view, night > 0.5);
+  /** share: part of the screen's pixels drawn in each direction; the rest is filled in. */
+  function render(view, share = 1) {
+    view.outside = weatherNow.group;
+    view.over = (depth, camera) => weatherNow.over(renderer, depth, camera);
+    if (finish) finish.render(scene, view, night > 0.5, share);
     else { renderer.setRenderTarget(null); renderer.render(scene, view.camera); }
   }
   return {
-    set, update, render, sunDir, lightDir, debug: profile,
+    set, update, render, sunDir, lightDir, debug: Object.assign(profile, { finish, FINISH }),
     /** Once the terrain, buildings and decks exist: learn what shades what. */
     survey(data, bridges) { skylight = createSkylight(data, bridges); },
     get night() { return night; },
     get lamps() { return lamps; },
-    /** Compile every material, hidden ones too, without blocking the page. */
-    async warm(camera) {
-      scene.fog = haze;
-      renderer.setRenderTarget(finish?.target ?? null);
-      const done = renderer.compileAsync(scene, camera);
-      renderer.setRenderTarget(null);
-      await Promise.race([done, new Promise((ok) => { setTimeout(ok, 15000); })]);
+    warmup,
+    /** The last shaders, which are not the scene's own; check: report the ones that failed. */
+    finishWarming(check) {
+      for (const p of screenPasses) renderer.compile(p.scene, p.camera);
+      if (!check) return;
+      const gl = renderer.getContext();
+      for (const p of renderer.info.programs) {
+        if (gl.getProgramParameter(p.program, gl.LINK_STATUS)) continue;
+        console.error('Shader error', p.name, gl.getProgramInfoLog(p.program), gl.getShaderInfoLog(p.vertexShader), gl.getShaderInfoLog(p.fragmentShader));
+      }
     },
     /** Fixed scenery changed: redraw the wide shadow maps. */
-    shadowsChanged() { stale = true; }
+    shadowsChanged() { shadows.changed(); }
   };
 }

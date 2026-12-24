@@ -1,4 +1,5 @@
 import * as THREE from './vendor/three.module.js';
+import { frameData } from './lamplight.js';
 import { buildingBase, decksAt, groundAt } from './terrain.js';
 
 // How much sky each spot on campus sees, and how much sunlit ground and wall stands about it. A shaded
@@ -9,7 +10,7 @@ import { buildingBase, decksAt, groundAt } from './terrain.js';
 const X0 = -1400, Z0 = -1130, SPAN_X = 2944, SPAN_Z = 2272, W = 1280, H = 988;
 
 /** Light sent up by sunlit ground (rgb), and by ground under open sky (rgb). */
-export const bounce = new Float32Array(8);
+const bounce = frameData.subarray(4, 12);
 
 const half = { type: THREE.HalfFloatType, depthBuffer: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter };
 // Lower half: sky seen, sunlit ground, sunlit wall, height of the ground. Upper half: what a deck roofs, and how high.
@@ -18,11 +19,11 @@ const field = new THREE.WebGLRenderTarget(W, H * 2, half);
 field.texture.isRenderTargetTexture = false;
 field.texture.clone = () => field.texture;
 
-export const skylightUniforms = { umnField: { value: field.texture }, umnBounce: { value: bounce } };
+export const skylightUniforms = { umnField: { value: field.texture } };
 
 export const SKYLIGHT_PARS = `
 uniform highp sampler2D umnField;
-uniform vec4 umnBounce[2];
+#define umnBounce(i) umnFrame[1 + (i)]
 /** How far a point lies beneath a deck: 0 in the open, 1 well under it. */
 float umnRoofed(vec3 p) {
   vec2 d = texture2D(umnField, (p.xz - vec2(${X0}.0, ${Z0}.0)) / vec2(${SPAN_X}.0, ${SPAN_Z * 2}.0) + vec2(0.0, 0.5)).rg;
@@ -35,8 +36,8 @@ vec3 umnSkylight(vec3 sky, vec3 p, vec3 n, float roofed, out float seen) {
   vec4 f = texture2D(umnField, at);
   float high = smoothstep(3.0, 26.0, p.y - f.a), down = 0.5 - 0.5 * n.y;
   seen = mix(f.r, 1.0, high) * (1.0 - 0.82 * roofed);
-  vec3 ground = umnBounce[0].rgb * mix(f.g, 0.35 + 0.4 * f.g, high) + umnBounce[1].rgb * f.r;
-  vec3 walls = umnBounce[0].rgb * f.b * (0.55 + 0.45 * abs(n.y)) * (1.0 - high);
+  vec3 ground = umnBounce(0).rgb * mix(f.g, 0.35 + 0.4 * f.g, high) + umnBounce(1).rgb * f.r;
+  vec3 walls = umnBounce(0).rgb * f.b * (0.55 + 0.45 * abs(n.y)) * (1.0 - high);
   return max(sky, 0.0) * seen + ground * down * (1.0 - 0.45 * roofed) + walls * (1.0 - 0.7 * roofed);
 }`;
 
@@ -72,6 +73,7 @@ export function createSkylight(data, bridges) {
     const base = buildingBase(b.id), top = base + (b.bodyHeight || b.height);
     if ((b.minHeight ?? 0) > 2.2) fill([b.footprint], (k) => { roofs[k * 4] = 1; roofs[k * 4 + 1] = base + b.minHeight; });
     else fill([b.footprint, ...(b.holes ?? [])], (k) => { solid[k * 4 + 1] = Math.max(solid[k * 4 + 1], top); });
+    for (const o of b.open?.spaces ?? []) fill([o.ring], (k) => { solid[k * 4 + 1] = solid[k * 4]; roofs[k * 4] = 0.6; roofs[k * 4 + 1] = (base + o.height) * 0.6; });
   }
   const cx = SPAN_X / W, cz = SPAN_Z / H;
   for (const [x, z, h] of data.trees) {

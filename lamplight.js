@@ -1,4 +1,5 @@
 import * as THREE from './vendor/three.module.js';
+import { onQualityChange, quality } from './quality.js';
 
 // Artificial light. A grid laid over the campus lists the lamps near each cell, so every lit material
 // can ask for the few that matter to it: a thousand lamps cost each pixel a dozen lookups at most.
@@ -14,9 +15,17 @@ const grid = new THREE.DataTexture(cells, COLS * SLOTS, ROWS, THREE.RGBAFormat, 
 grid.needsUpdate = true;
 grid.clone = () => grid; // three copies the built-in uniforms for each material; this one stays shared
 
-/** night, wet, golden hour, snow: read by every built-in material. */
-export const conditions = new Float32Array(4);
-const beamAt = new Float32Array(BEAMS * 4), beamTo = new Float32Array(BEAMS * 4);
+/**
+ * All that every built-in material needs to know about this frame, sent in one piece: conditions; the ground's
+ * light (skylight.js, 2 rows); headlights, where and whither (8 + 8); the shadow maps (shadows.js, 11);
+ * how many of the nearest lamps count.
+ */
+export const frameData = new Float32Array(31 * 4);
+/** night, wet, golden hour, snow. */
+export const conditions = frameData.subarray(0, 4);
+const count = () => { frameData[30 * 4] = { high: SLOTS, medium: 8, low: 6 }[quality.level]; };
+count(); onQualityChange(count);
+const beamAt = frameData.subarray(3 * 4, 11 * 4), beamTo = frameData.subarray(11 * 4, 19 * 4);
 
 const lamps = [];
 let pending = false;
@@ -60,8 +69,10 @@ export function setBeams(vehicles) {
 const PARS = `
 #define UMN_LAMPS
 uniform highp sampler2D umnLamps;
-uniform vec4 umnNow; // night, wet, golden hour, snow
-uniform vec4 umnBeamAt[${BEAMS}], umnBeamTo[${BEAMS}];
+uniform vec4 umnFrame[31];
+#define umnNow umnFrame[0] // night, wet, golden hour, snow
+#define umnBeamAt(i) umnFrame[3 + (i)]
+#define umnBeamTo(i) umnFrame[11 + (i)]
 /** Light of one lamp at a point: colour and, in dir, where it comes from. */
 vec3 umnLamp(vec4 l, vec3 p, out vec3 dir) {
   vec3 v = l.xyz - p;
@@ -83,42 +94,64 @@ vec3 umnLamp(vec4 l, vec3 p, out vec3 dir) {
   return c * (gain * shape * w * w / (d2 + 2.5));
 }
 vec3 umnBeam(int i, vec3 p, out vec3 dir) {
-  vec3 v = umnBeamAt[i].xyz - p;
+  vec3 v = umnBeamAt(i).xyz - p;
   float d2 = dot(v, v), d = sqrt(d2);
   dir = v / max(d, 0.001);
   vec3 q = -dir; // out from the lamps
-  float across = dot(q, normalize(vec3(-umnBeamTo[i].z, 0.0, umnBeamTo[i].x))), ahead = dot(q, umnBeamTo[i].xyz);
+  float across = dot(q, normalize(vec3(-umnBeamTo(i).z, 0.0, umnBeamTo(i).x))), ahead = dot(q, umnBeamTo(i).xyz);
   float shape = smoothstep(0.0, 0.5, ahead) * exp(-across * across * 7.0) * (1.0 - 0.9 * smoothstep(0.0, 0.10, q.y));
   float w = max(1.0 - d2 / 2500.0, 0.0);
-  return vec3(1.0, 0.93, 0.82) * (umnBeamAt[i].w * 16.0 * shape * w * w / (d2 + 9.0));
+  return vec3(1.0, 0.93, 0.82) * (umnBeamAt(i).w * 16.0 * shape * w * w / (d2 + 9.0));
 }
 `;
 
-const LOOP = `
-#if defined( RE_Direct )
-if (umnNow.x > 0.01) {
-  vec3 umnP = umnAt, umnDir;
-  directLight.visible = true;
-  ivec2 umnCell = ivec2(floor((umnP.xz - vec2(${X0}.0, ${Z0}.0)) / ${CELL}.0));
-  if (umnCell.x >= 0 && umnCell.y >= 0 && umnCell.x < ${COLS} && umnCell.y < ${ROWS}) {
-    for (int i = 0; i < ${SLOTS}; i++) {
-      vec4 l = texelFetch(umnLamps, ivec2(umnCell.x * ${SLOTS} + i, umnCell.y), 0);
-      if (l.w < 0.5) break;
-      vec3 light = umnLamp(l, umnP, umnDir) * umnNow.x;
-      if (light.r < 0.0004) continue;
-      directLight.color = light;
-      directLight.direction = normalize((viewMatrix * vec4(umnDir, 0.0)).xyz);
-      RE_Direct(directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight);
-    }
-  }
-  for (int i = 0; i < ${BEAMS}; i++) {
-    if (umnBeamAt[i].w <= 0.0) break;
-    vec3 light = umnBeam(i, umnP, umnDir) * umnNow.x;
-    if (light.r < 0.0004) continue;
+// A dull surface needs only the sum of the lamps and the way most of it comes from; each lamp has a glint of
+// its own on wet or polished ones alone.
+const SHINE = `
+#ifdef STANDARD
+  if (umnGlossy)
+#endif
+  { // leaves are not of the standard kind, and have their own way with light
     directLight.color = light;
     directLight.direction = normalize((viewMatrix * vec4(umnDir, 0.0)).xyz);
     RE_Direct(directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight);
   }
+#ifdef STANDARD
+  else { light *= max(dot(umnFace, umnDir), 0.0); umnSum += light; umnFrom += umnDir * light.g; }
+#endif`;
+const LOOP = `
+#if defined( RE_Direct )
+if (umnNow.x > 0.01) {
+  vec3 umnP = umnAt, umnDir, umnFace = (vec4(geometryNormal, 0.0) * viewMatrix).xyz, umnSum = vec3(0.0), umnFrom = vec3(0.0);
+  #ifdef STANDARD
+  bool umnGlossy = material.roughness < 0.5;
+  #ifdef USE_CLEARCOAT
+  umnGlossy = umnGlossy || material.clearcoat > 0.0;
+  #endif
+  #endif
+  directLight.visible = true;
+  ivec2 umnCell = ivec2(floor((umnP.xz - vec2(${X0}.0, ${Z0}.0)) / ${CELL}.0));
+  int umnK = umnCell.x >= 0 && umnCell.y >= 0 && umnCell.x < ${COLS} && umnCell.y < ${ROWS} ? 0 : ${SLOTS};
+  // Lamps first, then headlights, in one loop: the shading appears once in the program, which compiles that much sooner.
+  for (int n = 0; n < ${SLOTS + BEAMS}; n++, umnK++) {
+    vec3 light;
+    if (umnK < ${SLOTS}) {
+      vec4 l = texelFetch(umnLamps, ivec2(umnCell.x * ${SLOTS} + umnK, umnCell.y), 0);
+      if (l.w < 0.5 || float(umnK) >= umnFrame[30].x) { umnK = ${SLOTS - 1}; continue; }
+      light = umnLamp(l, umnP, umnDir) * umnNow.x;
+    } else {
+      if (umnK >= ${SLOTS + BEAMS} || umnBeamAt(umnK - ${SLOTS}).w <= 0.0) break;
+      light = umnBeam(umnK - ${SLOTS}, umnP, umnDir) * umnNow.x;
+    }
+    if (light.r < 0.0004) continue;
+    ${SHINE}
+  }
+  #ifdef STANDARD
+  if (umnSum.g > 0.0) {
+    reflectedLight.directDiffuse += umnSum * BRDF_Lambert(material.diffuseColor);
+    reflectedLight.directSpecular += umnSum * BRDF_GGX(normalize((viewMatrix * vec4(umnFrom, 0.0)).xyz), geometryViewDir, geometryNormal, material);
+  }
+  #endif
 }
 #endif
 `;
@@ -128,7 +161,7 @@ export function installLamps(more = '') {
   THREE.ShaderChunk.lights_pars_begin += PARS + more;
   for (const name of ['physical', 'standard', 'lambert', 'phong', 'toon']) {
     const u = THREE.ShaderLib[name]?.uniforms;
-    if (u) Object.assign(u, { umnLamps: { value: grid }, umnNow: { value: conditions }, umnBeamAt: { value: beamAt }, umnBeamTo: { value: beamTo } });
+    if (u) Object.assign(u, { umnLamps: { value: grid }, umnFrame: { value: frameData } });
   }
   return LOOP;
 }

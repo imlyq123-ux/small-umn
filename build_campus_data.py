@@ -1499,9 +1499,10 @@ from build_shops import add_fronts
 
 add_fronts(buildings_out, roads_out)
 
-# Remove temporary spatial bounds before serializing.
+# Remove what only this script needs.
 for b in buildings_out:
-    b.pop("_bbox", None)
+    for key in ("_bbox", "roofCenter", "roofRadius"):
+        b.pop(key, None)
 
 output_data = {
     "meta": {
@@ -1518,6 +1519,10 @@ output_data = {
     "transitRoutes": transit_routes
 }
 
+from build_open import open_ground
+from clear_ways import open_keller
+open_keller(output_data)
+open_ground(output_data)
 with open(ROOT + "/campus_data.json", "w") as f:
     json.dump(output_data, f, separators=(",", ":"))
 

@@ -3,14 +3,20 @@
 
 Each car is two smooth shells (lower body, cabin) built from plan outlines stacked by height. Glass, lamps,
 grilles, wheel arches and door gaps are cut into the shells along exact curves, so shading stays smooth and
-edges stay crisp. Three levels of detail come from the same description. Generic shapes, no real makes.
+edges stay crisp. Three levels of detail come from the same description, two more for the distance are reduced
+from the third. Generic shapes, no real makes.
 Axes: x forward, y up, z right; metres; the origin is on the ground under the middle of the car.
-Needs numpy, scipy and shapely.
+Needs numpy, scipy, shapely and meshoptimizer.
 """
-import gzip, json, os
+import ctypes, gzip, json, os
+import meshoptimizer
 import numpy as np
 import shapely
 from scipy.interpolate import PchipInterpolator
+
+from meshoptimizer._loader import lib as _lib
+_z, _p = ctypes.c_size_t, ctypes.c_void_p  # the Python package leaves this out
+_lib.meshopt_simplifyWithAttributes.argtypes = [_p, _p, _z, _p, _z, _z, _p, _z, _p, _z, _p, _z, ctypes.c_float, ctypes.c_uint, _p]
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # name: colour (linear), roughness, metalness, share of the paint colour, lamp (0 none, 1 head, 2 tail, 3 turn)
@@ -447,6 +453,31 @@ def build(name, lod):
     return car
 
 
+def slim(car, error):
+    """Fewer triangles where a surface is flat or gently curved; nothing moves by more than about error metres."""
+    V, N, T, M, Wh = (np.concatenate(getattr(car, k)) for k in 'VNTMW')
+    key = np.c_[np.round(V * 20000), np.round(N * 100), M, Wh].astype(np.int64); u, first, i = np.unique(key, axis=0, return_index=True, return_inverse=True); T = i.ravel()[T]; V, N, M, Wh = V[first], N[first], M[first], Wh[first]
+    T = T[(T[:, 0] != T[:, 1]) & (T[:, 1] != T[:, 2]) & (T[:, 0] != T[:, 2])]
+    out = np.zeros(T.size, np.uint32); P = np.ascontiguousarray(V, np.float32); keep = M[T[:, 0]] == NAMES.index('shade')
+    n = meshoptimizer.simplify_with_attributes(out, np.ascontiguousarray(T[~keep], np.uint32).ravel(), P, np.ascontiguousarray(N, np.float32), np.full(3, .05, np.float32), target_index_count=300, target_error=error / np.ptp(V, 0).max())
+    slimmer = Car(); slimmer.V, slimmer.N, slimmer.T, slimmer.M, slimmer.W = [V], [N], [np.r_[out[:n].reshape(-1, 3).astype(int), T[keep]]], [M], [Wh]
+    return slimmer
+
+
+def reduce(car, tris):
+    """The same car in about that many triangles, for far away: collapses that would move a colour edge cost most."""
+    V, N, T, M, Wh = (np.concatenate(getattr(car, k)) for k in 'VNTMW')
+    T = T[M[T[:, 0]] != NAMES.index('under')]  # nobody sees into the arches from there
+    T = T[(np.cross(V[T[:, 1]] - V[T[:, 0]], V[T[:, 2]] - V[T[:, 0]]) ** 2).sum(1) > 1e-12]
+    key = np.c_[np.round(V * 1000), M].astype(np.int64); u, first, i = np.unique(key, axis=0, return_index=True, return_inverse=True); T = i.ravel()[T]; V, M, Wh = V[first], M[first], Wh[first]
+    N = np.zeros_like(V); n = np.cross(V[T[:, 1]] - V[T[:, 0]], V[T[:, 2]] - V[T[:, 0]]); [np.add.at(N, T[:, c], n) for c in range(3)]; N /= np.linalg.norm(N, axis=1, keepdims=True) + 1e-12
+    look = np.array([[.5 if PALETTE[k][3] else np.sqrt(PALETTE[k][0]).mean(), np.sqrt(PALETTE[k][0][0]) - np.sqrt(PALETTE[k][0][1])] for k in NAMES])[M]
+    at = np.ascontiguousarray(np.c_[N * .35, look], np.float32); out = np.zeros(T.size, np.uint32); T = np.ascontiguousarray(T, np.uint32); P = np.ascontiguousarray(V, np.float32)
+    n = meshoptimizer.simplify_with_attributes(out, T.ravel(), P, at, np.array([.5, .5, .5, 1, 1], np.float32), target_index_count=tris * 3, target_error=1.0)
+    T = out[:n].reshape(-1, 3).astype(int); car = Car(); car.V, car.N, car.T, car.M, car.W = [V], [N], [T], [M], [Wh]
+    return car
+
+
 def pack():
     blob, head = bytearray(), {'palette': [[*(round(v, 4) for v in PALETTE[n][0]), *PALETTE[n][1:]] for n in NAMES], 'names': NAMES, 'scale': 1 / 4000, 'cars': {}}
     def put(a):  # differences between neighbours, one column after another: compresses to about half
@@ -455,8 +486,8 @@ def pack():
         o = len(blob); blob.extend(a.tobytes()); return o
     for name, c in CARS.items():
         lods = []
-        for lod in range(3):
-            car = build(name, lod); V, N, T, M, Wh = (np.concatenate(getattr(car, k)) for k in 'VNTMW'); clear = np.isin(M, [NAMES.index(n) for n in CLEAR]); parts = []
+        for lod in range(5):
+            car = slim(build(name, lod), (.0012, .0025)[lod]) if lod < 2 else build(name, 2) if lod == 2 else reduce(car, (520, 130)[lod - 3]); V, N, T, M, Wh = (np.concatenate(getattr(car, k)) for k in 'VNTMW'); clear = np.isin(M, [NAMES.index(n) for n in CLEAR]); parts = []
             for want in (False, True):
                 t = T[clear[T[:, 0]] == want]
                 if not len(t): parts.append(None); continue

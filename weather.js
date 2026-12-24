@@ -1,5 +1,6 @@
 import * as THREE from './vendor/three.module.js';
 import { conditions } from './lamplight.js';
+import { quality } from './quality.js';
 import { decksAt, floorAt } from './terrain.js';
 
 // Rain and snow that fall through the scene: a box of drops that travels with the walker, hidden by
@@ -9,6 +10,17 @@ const SHARED = `
 uniform float uTime, uClear, uPixels; uniform vec3 uEye, uBox, uLight; uniform vec4 umnNow;
 /** Where this drop is now, wrapped into the box around the eye. */
 vec3 place(vec3 seed, vec3 fall) { vec3 p = seed * uBox + fall * uTime; return uEye + mod(p - uEye + uBox * 0.5, uBox) - uBox * 0.5; }`;
+
+// Drawn over the finished picture, drops have to look up for themselves what stands before them, and take on
+// the picture's tone; in the scene (uOver 0) the card and the last pass see to that.
+const HIDE = `
+uniform highp sampler2D uDepth; uniform vec2 uOver;
+bool hidden() { return uOver.x > 0.0 && gl_FragCoord.z > texture2D(uDepth, gl_FragCoord.xy / uOver).r; }
+`;
+const TONED = `
+#include <tonemapping_fragment>
+#include <colorspace_fragment>
+`;
 
 function rain(uniforms) {
   const N = 7000, g = new THREE.InstancedBufferGeometry(), seed = new Float32Array(N * 4);
@@ -30,8 +42,8 @@ function rain(uniforms) {
         vA = (0.0014 / size) * 0.75 + 0.09; vA *= smoothstep(0.35, 1.4, d) * smoothstep(17.0, 9.0, d) * step(uClear, d) * (0.5 + 0.8 * seed.w);
         vQ = position.xy; gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
       }`,
-    fragmentShader: `varying float vA; varying vec2 vQ; uniform vec3 uLight;
-      void main() { gl_FragColor = vec4(uLight * 1.25, vA * max(1.0 - vQ.x * vQ.x, 0.0) * smoothstep(0.0, 0.3, vQ.y) * smoothstep(1.0, 0.6, vQ.y)); }`
+    fragmentShader: `varying float vA; varying vec2 vQ; uniform vec3 uLight; ${HIDE}
+      void main() { if (hidden()) discard; gl_FragColor = vec4(uLight * 1.25, vA * max(1.0 - vQ.x * vQ.x, 0.0) * smoothstep(0.0, 0.3, vQ.y) * smoothstep(1.0, 0.6, vQ.y)); ${TONED} }`
   }));
 }
 
@@ -57,10 +69,12 @@ function snow(uniforms) {
         vA = min(1.0, (flake * flake) / (r * r) * 1.8) * min(1.0, (px * px) / (shown * shown)) * smoothstep(0.9, 2.0, d) * smoothstep(19.0, 11.0, d) * step(uClear, d);
         gl_PointSize = shown; gl_Position = projectionMatrix * q;
       }`,
-    fragmentShader: `varying float vA, vSoft, vTurn; uniform vec3 uLight;
+    fragmentShader: `varying float vA, vSoft, vTurn; uniform vec3 uLight; ${HIDE}
       void main() {
+        if (hidden()) discard;
         vec2 e = gl_PointCoord * 2.0 - 1.0; float a = atan(e.y, e.x) + vTurn, r = length(e) * (1.0 + 0.16 * sin(a * 3.0) * (1.0 - vSoft) + 0.08 * sin(a * 7.0 + 1.0) * (1.0 - vSoft));
         gl_FragColor = vec4(uLight * 2.1, 0.95 * vA * smoothstep(1.0, 0.65 - 0.65 * vSoft, r));
+        ${TONED}
       }`
   }));
 }
@@ -73,10 +87,10 @@ function splashes(uniforms) {
     uniforms, transparent: true, depthWrite: false,
     vertexShader: `attribute float born; varying float vT; uniform float uTime, uPixels;
       void main() { vT = (uTime - born) / 0.22; vec4 q = viewMatrix * vec4(position + vec3(0.0, 0.03, 0.0), 1.0); gl_PointSize = vT > 1.0 ? 0.0 : clamp(0.06 * uPixels / -q.z, 1.0, 60.0) * (0.45 + 0.55 * vT); gl_Position = projectionMatrix * q; }`,
-    fragmentShader: `varying float vT; uniform vec3 uLight;
-      void main() { vec2 e = gl_PointCoord * 2.0 - 1.0; float up = -e.y; float arc = exp(-pow((length(vec2(e.x, up + 0.5)) - 0.75) * 7.0, 2.0)) * step(-0.5, up);
+    fragmentShader: `varying float vT; uniform vec3 uLight; ${HIDE}
+      void main() { if (hidden()) discard; vec2 e = gl_PointCoord * 2.0 - 1.0; float up = -e.y; float arc = exp(-pow((length(vec2(e.x, up + 0.5)) - 0.75) * 7.0, 2.0)) * step(-0.5, up);
         float base = exp(-dot(e * vec2(1.4, 5.0) + vec2(0.0, -2.4), e * vec2(1.4, 5.0) + vec2(0.0, -2.4)));
-        gl_FragColor = vec4(uLight * 1.25, (arc * 0.13 + base * 0.3) * (1.0 - vT)); }`
+        gl_FragColor = vec4(uLight * 1.25, (arc * 0.13 + base * 0.3) * (1.0 - vT)); ${TONED} }`
   }));
   let next = 0, owed = 0;
   mesh.fall = (view, time) => {
@@ -93,7 +107,7 @@ function splashes(uniforms) {
 }
 
 export function createWeather() {
-  const uniforms = { uTime: { value: 0 }, uClear: { value: 0 }, uPixels: { value: 700 }, uEye: { value: new THREE.Vector3() }, uLight: { value: new THREE.Color(0.5, 0.5, 0.5) }, umnNow: { value: conditions } };
+  const uniforms = { uTime: { value: 0 }, uClear: { value: 0 }, uPixels: { value: 700 }, uEye: { value: new THREE.Vector3() }, uLight: { value: new THREE.Color(0.5, 0.5, 0.5) }, umnNow: { value: conditions }, uDepth: { value: null }, uOver: { value: new THREE.Vector2() } };
   const group = new THREE.Group(), parts = { rain: [rain(uniforms), splashes(uniforms)], snow: [snow(uniforms)] };
   for (const m of [...parts.rain, ...parts.snow]) { m.frustumCulled = false; m.visible = false; m.renderOrder = 40; group.add(m); }
   let kind = 'clear';
@@ -101,6 +115,15 @@ export function createWeather() {
   return {
     group, light: uniforms.uLight.value,
     set(name) { kind = name; },
+    /** Draws what falls on to the finished picture. */
+    over(renderer, depth, camera) {
+      if (!group.children.some((m) => m.visible)) return;
+      uniforms.uDepth.value = depth; renderer.getDrawingBufferSize(uniforms.uOver.value);
+      renderer.setRenderTarget(null); renderer.autoClear = false;
+      renderer.render(group, camera);
+      renderer.autoClear = true;
+      uniforms.uDepth.value = null; uniforms.uOver.value.set(0, 0);
+    },
     update(view) {
       const walk = view.mode === 'walk';
       for (const [name, list] of Object.entries(parts)) for (const m of list) m.visible = walk && kind === name;
@@ -108,7 +131,7 @@ export function createWeather() {
       const e = view.camera.position;
       uniforms.uTime.value = (view.now / 1000) % 3600;
       uniforms.uEye.value.copy(e);
-      uniforms.uPixels.value = view.pxPerMetre * Math.min(window.devicePixelRatio || 1, 2);
+      uniforms.uPixels.value = view.pxPerMetre * view.fallRatio;
       // Under a bridge the weather stays outside.
       const roofed = decksAt(e.x, e.z).some((d) => d.y > e.y + 0.4);
       uniforms.uClear.value = roofed ? 7 : 0;

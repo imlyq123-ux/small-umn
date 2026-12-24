@@ -608,24 +608,81 @@ def adjacent():
 
 # ------------------------------------------------------------------ packing
 
+STEP = .0005   # positions are kept to half a millimetre
+
+def shell_normals(v, t):
+    """Area-weighted vertex normals; statues.js computes the same and adds the stored difference."""
+    f = np.cross(v[t[:, 1]] - v[t[:, 0]], v[t[:, 2]] - v[t[:, 0]]); n = np.zeros((len(v), 3))
+    for k in range(3):
+        for c in range(3): n[:, c] += np.bincount(t[:, k], f[:, c], len(v))
+    return n / np.maximum(np.linalg.norm(n, axis=1), 1e-12)[:, None]
+
+def walk(t):
+    """The triangles in an order where nearly every one shares an edge with a recent one."""
+    T, edge, done, out = t.tolist(), {}, bytearray(len(t)), []
+    for i, (a, b, c) in enumerate(T):
+        for e in ((a, b), (b, c), (c, a)): edge.setdefault(e, []).append(i)
+    for s in range(len(T)):
+        if done[s]: continue
+        done[s] = 1; a, b, c = T[s]; out.append((a, b, c)); open_ = [(a, b), (b, c), (c, a)]
+        while open_:
+            a, b = open_.pop(); n = next((i for i in edge.get((b, a), ()) if not done[i]), None)
+            if n is None: continue
+            done[n] = 1; x = T[n]; c = x[(x.index(b) + 2) % 3]
+            out.append((b, a, c)); open_ += [(c, b), (a, c)]
+    return out
+
+def encode(v, n, ao, t):
+    """One byte per triangle: which of the last 15 edges it grows from, and which vertex it adds (0 = a new one).
+    New vertices are stored as the difference from the middle of that edge. Read by unpack() in statues.js."""
+    lo = v.min(0); q = np.round((v - lo) / STEP).astype(np.int64); edges, recent = [], []
+    codes, extra, seq, num, guess, tris = bytearray(), bytearray(), [], {}, [], []
+    def number(x):
+        while x > 127: extra.append(x & 127 | 128); x >>= 7
+        extra.append(x)
+    def new(x, p): num[x] = len(seq); seq.append(x); guess.append(p)
+    for tri in walk(t):
+        hit = next(((edges.index(e), r) for r in range(3) if (e := (tri[r], tri[(r + 1) % 3])) in edges), None)
+        if hit:
+            A, B, C = (tri[(hit[1] + i) % 3] for i in range(3))
+            if C not in num: k = 0; new(C, (num[A], num[B]))
+            elif C in recent: k = recent.index(C) + 1
+            else: k = 15; number(len(seq) - num[C])
+            codes.append(hit[0] << 4 | k); edges = [(C, B), (A, C)] + edges[:13]
+            if k in (0, 15): recent = [C] + recent[:13]
+        else:
+            A, B, C = tri; codes.append(0xF0)
+            for x in tri:
+                if x in num: number(len(seq) - num[x])
+                else: extra.append(0); new(x, None)
+            edges = [(B, A), (C, B), (A, C)] + edges[:12]; recent = [C, B, A] + recent[:11]
+        tris.append((num[A], num[B], num[C]))
+    seq, Q = np.array(seq), q[np.array(seq)]
+    P = np.array([(0, 0, 0) if p is None and not i else Q[i - 1] if p is None else (Q[p[0]] + Q[p[1]]) >> 1 for i, p in enumerate(guess)])
+    d = Q - P; d = np.where(d < 0, -2 * d - 1, 2 * d); assert d.max() < 65536
+    own = n / np.maximum(np.linalg.norm(n, axis=1), 1e-9)[:, None]
+    bend = np.clip(np.round((own[seq] - shell_normals(Q.astype(float), np.array(tris))) * 12), -127, 127).astype(np.int8)
+    shade = np.diff(np.round(ao[seq] * 63).astype(int), prepend=0).astype(np.int8)
+    return lo, bytes(codes), bytes(extra), b''.join(x.T.tobytes() for x in ((d & 255).astype(np.uint8), (d >> 8).astype(np.uint8), bend, shade))
+
+def far(v, n, ao, t, cell=.1):
+    """The version for the distance: vertices that share a cell joined, apart from those that face another way."""
+    k = np.floor(v / cell).astype(np.int64) + 512; k = k[:, 0] * 1048576 + k[:, 1] * 1024 + k[:, 2]
+    _, c = np.unique(k, return_inverse=True); big = np.abs(n).argmax(1); side = big * 2 + (n[np.arange(len(n)), big] > 0)
+    u, w = np.unique(c * 6 + side, return_inverse=True); own = u // 6
+    mean = lambda a, by, m: np.stack([np.bincount(by, a[:, i], m) for i in range(a.shape[1])], -1) / np.maximum(np.bincount(by, minlength=m), 1)[:, None]
+    p = mean(v.astype(float), c, c.max() + 1)[own]; q = mean(n.astype(float), w, len(u)); shade = mean(ao[:, None].astype(float), w, len(u))[:, 0]
+    whole = (c[t[:, 0]] != c[t[:, 1]]) & (c[t[:, 1]] != c[t[:, 2]]) & (c[t[:, 0]] != c[t[:, 2]]); t = w[t[whole]]
+    used, t = np.unique(t, return_inverse=True)
+    return p[used], q[used], shade[used], t.reshape(-1, 3)
+
 def pack(items):
     blob, meta = bytearray(), {}
-    for name, (v, n, ao, t) in items.items():
-        lo, hi = v.min(0), v.max(0); q = np.round((v - lo) / np.maximum(hi - lo, 1e-9) * 65535).astype('<u2')
-        while len(blob) % 4: blob += b'\0'
-        entry = {'v': len(v), 't': len(t), 'at': len(blob), 'lo': [round(float(x), 5) for x in lo], 'size': [round(float(x), 5) for x in hi - lo]}
-        blob += np.diff(q.astype(np.int32), axis=0, prepend=0).astype('<u2').T.tobytes()      # deltas compress far better
-        blob += np.round(n * 127).astype(np.int8).T.tobytes(); blob += np.round(ao * 255).astype(np.uint8).tobytes()
-        while len(blob) % 4: blob += b'\0'
-        blob += np.diff(t.reshape(-1).astype(np.int64), prepend=0).astype('<i4').tobytes()
-        meta[name] = entry; print(f'{name:14s} {len(v):6d} v {len(t):6d} t  size {np.round(hi - lo, 2)}')
+    for name, m in items.items():
+        lo, codes, extra, rest = encode(*m)
+        meta[name] = {'v': len(m[0]), 't': len(codes), 'x': len(extra), 'at': len(blob), 'lo': [round(float(x), 5) for x in lo]}
+        blob += codes + extra + rest; print(f'{name:14s} {len(m[0]):6d} v {len(codes):6d} t')
     return bytes(blob), meta
-
-def order(m):
-    """Renumber vertices in order of first use so the deltas stay small."""
-    v, n, a, t = m; flat = t.reshape(-1); u, first = np.unique(flat, return_index=True); seq = u[np.argsort(first)]
-    inv = np.zeros(len(v), np.int64); inv[seq] = np.arange(len(seq))
-    return v[seq], n[seq], a[seq], inv[t]
 
 if __name__ == '__main__':
     makers = {'pillsbury': pillsbury, 'hiker': hiker, 'goldy': lambda: gopher(True), 'goldyWood': lambda: gopher(False), 'quixote': quixote, 'cragg': cragg,
@@ -633,10 +690,12 @@ if __name__ == '__main__':
               'stone0': lambda: standing_stone(3, .26, .20, 1.9), 'stone1': lambda: standing_stone(8, .22, .17, 1.6), 'stone2': lambda: standing_stone(15, .20, .18, 2.2), 'stone3': lambda: standing_stone(22, .30, .24, 1.2)}
     only = sys.argv[1:]
     if only:                      # preview: build a few and dump them for inspection
-        for k in only: np.savez(f'/tmp/statue_{k}.npz', *order(makers[k]()))
+        for k in only: np.savez(f'/tmp/statue_{k}.npz', *makers[k]())
         sys.exit()
-    blob, meta = pack({k: order(f()) for k, f in makers.items()})
-    out = {'meshes': meta, 'rods': adjacent(), 'slabs': {'man': slabs(kneeling(False), 2.50, 31), 'woman': slabs(kneeling(True), 2.45, 29)}}
+    items = {k: f() for k, f in makers.items()}
+    blob, meta = pack({**items, **{'~' + k: far(*m) for k, m in items.items()}})
+    away = {k[1:]: meta.pop(k) for k in list(meta) if k[0] == '~'}
+    out = {'step': STEP, 'meshes': meta, 'far': away, 'rods': adjacent(), 'slabs': {'man': slabs(kneeling(False), 2.50, 31), 'woman': slabs(kneeling(True), 2.45, 29)}}
     (HERE / 'statues.bin.gz').write_bytes(gzip.compress(blob, 9, mtime=0))
     (HERE / 'statues.json').write_text(json.dumps(out, separators=(',', ':')))
     print('bin', (HERE / 'statues.bin.gz').stat().st_size, 'json', (HERE / 'statues.json').stat().st_size)

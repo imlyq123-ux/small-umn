@@ -411,49 +411,6 @@ def solve_item(b):
     return b["id"], solve(b)
 
 
-def stadium_bowl(b):
-    """Sample the seating along rays from midfield; each row is one ray, inner to outer."""
-    fp = Polygon(b["footprint"], b["holes"])
-    hole = Polygon(b["holes"][0])
-    cx, cz = hole.centroid.x, hole.centroid.y
-    ground = float(np.median(GROUND[int((cz - Z0) / RES), int((cx - X0) / RES)]))
-    smooth = nd.median_filter(np.nan_to_num(LOW[1000:2400, 3600:4400] - ground), 5)
-    rays, n = [], 14
-    for i in range(192):
-        a = i / 192 * 2 * math.pi
-        dx, dz = math.cos(a), math.sin(a)
-        cut = LineString([(cx, cz), (cx + dx * 300, cz + dz * 300)]).intersection(fp)
-        if cut.is_empty:
-            rays.append(None)
-            continue
-        r = [math.hypot(p[0] - cx, p[1] - cz) for g in getattr(cut, "geoms", [cut]) for p in g.coords]
-        r0, r1 = min(r), max(r)
-        row = []
-        for k in range(n):
-            q = r0 + (r1 - r0) * k / (n - 1)
-            s = min(max(q, r0 + 1), r1 - 1.5)
-            v = smooth[int((cz + dz * s - Z0) / RES) - 1000, int((cx + dx * s - X0) / RES) - 3600]
-            row.append([round(cx + dx * q, 1), round(cz + dz * q, 1), round(max(.6, float(v)), 1)])
-        row[-1][2] = max(p[2] for p in row[-4:])       # rim samples can fall just outside the wall
-        rays.append(row)
-    # Smooth each ring around the bowl to drop light poles and gaps between returns.
-    heights = np.array([[p[2] for p in row] if row else [np.nan] * n for row in rays])
-    for i, row in enumerate(rays):
-        if row:
-            near = heights[[(i + k) % len(rays) for k in range(-2, 3)]]
-            for p, h in zip(row, np.nanmedian(near, 0)):
-                p[2] = round(float(h), 1)
-            # The rim is level for long stretches; stair towers and gates would leave notches in it.
-            wide = heights[[(i + k) % len(rays) for k in range(-6, 7)]]
-            for p, h in zip(row[-4:], np.nanmedian(wide, 0)[-4:]):
-                p[2] = round(float(h), 1)
-    x0, z0, x1, z1 = (round(v) for v in fp.buffer(4).bounds)
-    crop = AERIAL_IMG.crop([int((v - o) / RES) for v, o in ((x0, X0), (z0, Z0), (x1, X0), (z1, Z0))])
-    os.makedirs(ROOT + "/textures", exist_ok=True)
-    crop.save(ROOT + "/textures/stadium.jpg", quality=86)
-    return {"rays": rays, "bounds": [x0, z0, x1, z1], "field": [round(cx, 1), round(cz, 1)]}
-
-
 def find_trees(data):
     """Crown tops: local maxima of the canopy that are green from the air and clear of buildings/roads."""
     canopy = np.nan_to_num(TOP - GROUND)
@@ -484,7 +441,7 @@ if __name__ == "__main__":
     with ProcessPoolExecutor(min(12, os.cpu_count() or 1)) as ex:
         roofs = {i: r for i, r in ex.map(solve_item, blds, chunksize=4) if r}
     stadium = next(b for b in blds if b["name"] == STADIUM)
-    roofs[stadium["id"]] = {"height": roofs[stadium["id"]]["height"], "bowl": stadium_bowl(stadium)}
+    roofs[stadium["id"]] = {"height": roofs[stadium["id"]]["height"], "bowl": 1}
     trees = find_trees(data)
     with open(ROOT + "/lidar_roofs.json", "w") as f:
         json.dump({"roofs": roofs, "trees": trees}, f, separators=(",", ":"), sort_keys=True)

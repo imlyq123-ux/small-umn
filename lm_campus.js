@@ -182,24 +182,52 @@ const nicholson = {
 
 const keller = {
   spec: { wall: '#6f5046', trim: '#3a3234', trimMat: MAT.smooth, frame: '#2b2829', pattern: { w: 99, h: 1.55, sill: 1.1, depth: 0.16, cols: 4, bar: 0.06, sillH: 0.62, lintel: 0.62 }, glass: '#a9bfcc' },
-  add(batch, b) {
+  add(batch, b, ctx) {
     // Red steel gallery around the court, a sloping glass skirt under it, and the tall prismatic light slot.
     const red = '#8e1c26', court = [[-24, 17.15, 4.3, 17.2, 0, 1], [4.3, 17.2, 4.3, 41.6, -1, 0], [4.2, 45.3, -23.8, 45.7, 0, -1]];
     for (const [x0, z0, x1, z1, nx, nz] of court) {
-      const f = face(x0, z0, x1, z1, nx, nz), n = Math.round(f.L / 1.6);
-      batch.slab(f, 0, f.L, 4.5, 4.72, 0, 1.3, red, MAT.paint); batch.slab(f, 0, f.L, 6.9, 7.1, 0, 1.3, red, MAT.paint);
-      batch.slab(f, 0, f.L, 4.72, 6.9, -0.05, 0.1, '#4b6674', MAT.glass);
-      batch.detail(() => { for (let i = 0; i <= n; i++) { const t = (i * f.L) / n; batch.slab(f, t - 0.05, t + 0.05, 4.7, 6.9, 1.18, 1.3, red, MAT.paint); batch.slab(f, t - 0.05, t + 0.05, 6.7, 6.9, 0, 1.3, red, MAT.paint); } for (const y of [5.4, 6.1]) batch.slab(f, 0, f.L, y, y + 0.05, 1.22, 1.28, red, MAT.paint); });
-      if (nx === 0) continue; // the sloping skirt belongs to the inner end only
-      const g = Math.max(earth(batch, f, f.L / 2, 3), 0);
-      batch.quad(f.at(0, 4.4, 0.6), f.at(f.L, 4.4, 0.6), f.at(f.L, g + 0.5, 2.9), f.at(0, g + 0.5, 2.9), '#6d8b9a', MAT.glass, [nx, 0.6, nz]);
-      batch.slab(f, 0, f.L, g - 0.6, g + 0.5, 0, 3, '#99958c', MAT.concrete);
-      batch.detail(() => { for (let i = 0; i <= n; i++) { const t = (i * f.L) / n; pipe(batch, f.at(t, 4.42, 0.62), f.at(t, g + 0.52, 2.92), 0.05, '#c3c8ca', MAT.metal, 4); } });
+      const f = face(x0, z0, x1, z1, nx, nz), n = Math.round(f.L / 1.6), D = 0.9;
+      batch.slab(f, 0, f.L, 5.15, 5.37, 0, D, red, MAT.paint); batch.slab(f, 0, f.L, 7.55, 7.75, 0, D, red, MAT.paint);
+      batch.slab(f, 0, f.L, 5.37, 7.55, -0.05, 0.1, '#4b6674', MAT.glass);
+      batch.detail(() => { for (let i = 0; i <= n; i++) { const t = (i * f.L) / n; batch.slab(f, t - 0.05, t + 0.05, 5.35, 7.55, D - 0.12, D, red, MAT.paint); batch.slab(f, t - 0.05, t + 0.05, 7.35, 7.55, 0, D, red, MAT.paint); } for (const y of [6.05, 6.75]) batch.slab(f, 0, f.L, y, y + 0.05, D - 0.08, D - 0.02, red, MAT.paint); });
+      if (nz < 0) continue; // the sloping glass looks into the sunken garden, on two sides
+      // Glass at 45 degrees from under the gallery down on to a solid base, closed at both ends; the sides meet in a mitre.
+      const O = 4.15, lip = 1.65 - batch.y, floor = -1.2 - batch.y, at0 = f.at(0, 0, 0), first = Math.hypot(at0[0] - 4.3, at0[2] - 17.2) < 1, far = nz ? 6.4 : 0.3;
+      const [p, q, tp, tq] = first ? [0.3, f.L - far, O, f.L - far] : [far, f.L - 0.3, far, f.L - O]; // does this side start in the corner?
+      const brick = '#6f5046', G = '#5f7f8e', end = first ? q : p, sign = first ? 1 : -1;
+      batch.quad(f.at(p, 5.1, 0.3), f.at(q, 5.1, 0.3), f.at(tq, lip, O), f.at(tp, lip, O), G, MAT.glass, [nx * 0.7, 0.7, nz * 0.7]);
+      batch.slab(f, tp, tq, floor, lip - 0.14, O - 0.3, O, brick, MAT.brick);
+      batch.slab(f, tp, tq, lip - 0.14, lip + 0.02, O - 0.4, O + 0.07, '#a39d90', MAT.smooth);
+      batch.quad(f.at(end, 5.1, 0), f.at(end, 5.1, 0.3), f.at(end, lip, O), f.at(end, lip, 0), brick, MAT.brick, [f.t[0] * sign, 0, f.t[1] * sign]);
+      batch.quad(f.at(end, lip, 0), f.at(end, lip, O), f.at(end, floor, O), f.at(end, floor, 0), brick, MAT.brick, [f.t[0] * sign, 0, f.t[1] * sign]);
+      batch.detail(() => {
+        const m = Math.round((tq - tp) / 1.5);
+        for (let i = 0; i <= m; i++) { const k = i / m, t = tp + (tq - tp) * k; pipe(batch, f.at(p + (q - p) * k, 5.12, 0.32), f.at(t, lip + 0.03, O), 0.05, '#c3c8ca', MAT.metal, 4); }
+        for (const h of [0.33, 0.67]) pipe(batch, f.at(p + (tp - p) * h, 5.12 + (lip + 0.03 - 5.12) * h, 0.3 + (O - 0.3) * h), f.at(q + (tq - q) * h, 5.12 + (lip + 0.03 - 5.12) * h, 0.3 + (O - 0.3) * h), 0.035, '#c3c8ca', MAT.metal, 4);
+      });
+    }
+    // A striped brick wall with a pale cap, dead level at 30 m, cuts from the court's inner corner through the building and
+    // stands out past the south-east corner, down to the plaza.
+    const fin = face(6.1, 43.6, 37.9, 75.4, Math.SQRT1_2, -Math.SQRT1_2), up = (y) => y - batch.y, BAND = '#3a3234';
+    const clad = (t0, t1, y0) => {
+      batch.slab(fin, t0, t1, y0, up(29.6), -0.5, 0.5, '#6f5046', MAT.brick);
+      for (let y = up(24.4); y > y0 + 1; y -= ctx.storey) batch.slab(fin, t0, t1 + 0.02, y, y + 1.05, -0.52, 0.52, BAND, MAT.smooth);
+    };
+    clad(0, fin.L - 13.6, up(19)); clad(fin.L - 13.6, fin.L, up(-1.4));
+    batch.slab(fin, 0, fin.L + 0.1, up(29.6), up(30), -0.62, 0.62, '#dcd7ca', MAT.smooth);
+    // Glass roof over the walk along the north face: out from the wall down to a gutter, and up again at the outer edge.
+    const walk = face(37.1, -9.7, -46.4, -9.2, 0, -1), steel = '#7d8488', N = 15;
+    for (const [o0, y0, o1, y1] of [[0.1, 6, 3.4, 5.25], [3.4, 5.25, 5.3, 5.68]]) for (const side of [1, -1]) batch.quad(walk.at(0, up(y0), o0), walk.at(walk.L, up(y0), o0), walk.at(walk.L, up(y1), o1), walk.at(0, up(y1), o1), '#8fa5ab', MAT.glass, [0, side, 0]);
+    batch.slab(walk, 0, walk.L, up(5.1), up(5.26), 3.25, 3.55, steel, MAT.metal); batch.slab(walk, 0, walk.L, up(5.6), up(5.72), 5.24, 5.34, steel, MAT.metal); batch.slab(walk, 0, walk.L, up(3.75), up(3.87), 3.72, 3.8, steel, MAT.metal);
+    for (let i = 0; i <= N; i++) {
+      const t = 0.3 + ((walk.L - 0.6) * i) / N, foot = walk.at(t, 0, 3.4);
+      batch.cylinder(foot[0], earth(batch, walk, t, 3.4) - 0.3, foot[2], 0.11, 0.11, up(5.2) - earth(batch, walk, t, 3.4) + 0.3, steel, 10, MAT.metal);
+      pipe(batch, walk.at(t, up(5.95), 0.1), walk.at(t, up(5.2), 3.4), 0.06, steel, MAT.metal, 6); pipe(batch, walk.at(t, up(5.2), 3.4), walk.at(t, up(5.62), 5.3), 0.06, steel, MAT.metal, 6);
     }
     const f = face(4.3, 17.2, 4.3, 41.6, -1, 0), m = f.L / 2;
     for (const [t0, t1, o, top, hex] of [[-2.2, -0.75, 0.5, 20.5, '#7f9fc4'], [-0.75, 0.75, 1.1, 22.4, '#8b84b8'], [0.75, 2.2, 0.5, 20.5, '#7f9fc4']]) {
-      batch.slab(f, m + t0, m + t1, 7.1, top, 0, o, hex, MAT.glass);
-      batch.detail(() => { for (const t of [t0, t1]) batch.slab(f, m + t - 0.05, m + t + 0.05, 7.1, top, 0, o + 0.07, '#c9cdd1', MAT.metal); for (let y = 8.3; y < top; y += 1.2) batch.slab(f, m + t0, m + t1, y, y + 0.06, 0, o + 0.06, '#c9cdd1', MAT.metal); });
+      batch.slab(f, m + t0, m + t1, 7.75, top, 0, o, hex, MAT.glass);
+      batch.detail(() => { for (const t of [t0, t1]) batch.slab(f, m + t - 0.05, m + t + 0.05, 7.75, top, 0, o + 0.07, '#c9cdd1', MAT.metal); for (let y = 8.95; y < top; y += 1.2) batch.slab(f, m + t0, m + t1, y, y + 0.06, 0, o + 0.06, '#c9cdd1', MAT.metal); });
     }
   }
 };
@@ -249,17 +277,9 @@ const moos = {
 // ---------------------------------------------------------------------------------- west bank
 
 const towerSpec = { wall: '#85573f', mat: MAT.brick, trim: '#c2b79f', trimMat: MAT.smooth, frame: '#4a443c', pattern: { w: 1.5, h: 2.15, sill: 0.6, depth: 0.34, cols: 2, bar: 0.1, sillH: 0.26, lintel: 0.2, jamb: 0.2, blinds: 0.5 }, bay: 2.55, floor: 3.72, ground: 'curtain', crown: 3.6, cornice: 'coping', plinth: 0.2 };
-const westTower = (top) => ({
-  spec: towerSpec,
-  shape: (b) => ({ bodyHeight: top, tiers: b.tiers.filter((t) => t.base > top - 4) }),
-  add(batch, b, ctx) { // open ground floor behind square brick columns
-    eachEdge(cleanRing(b.footprint, true), () => false, (f) => {
-      const n = Math.round(f.L / 5.1), g = earth(batch, f, f.L / 2);
-      for (let i = 0; i <= n; i++) { const t = Math.min(f.L - 0.4, Math.max(0.4, (i * f.L) / n)); batch.slab(f, t - 0.42, t + 0.42, g - 0.8, ctx.origin + ctx.storey, 0, 0.5, ctx.spec.wall, MAT.brick); }
-      batch.slab(f, 0, f.L, ctx.origin + ctx.storey - 0.15, ctx.origin + ctx.storey + 0.35, 0, 0.55, ctx.spec.trim);
-    });
-  }
-});
+// Heller's ground floor is set back on all four sides (open_ground.json); Social Sciences comes down to the ground in brick.
+const westTower = (top, spec) => ({ spec: { ...towerSpec, ...spec }, shape: (b) => ({ bodyHeight: top, tiers: b.tiers.filter((t) => t.base > top - 4) }) });
+
 
 const wilson = {
   spec: { wall: '#84513e', trim: '#b7a88a', trimMat: MAT.smooth, frame: '#3a332c', pattern: { w: 0.62, h: 2.5, sill: 0.95, depth: 0.42, bar: 0.04, sillH: 0.42, lintel: 0.26, jamb: 0.17 }, bay: 1.72, floor: 4.15, ground: { w: 99, h: 3.1, sill: 0.1, depth: 0.9, cols: 3, bar: 0.08, sillH: 0, lintel: 0.4, blinds: 0.1, lit: 0.7 }, plinth: 0.1, crown: 1.4, cornice: 'coping' },
@@ -285,7 +305,9 @@ function rarig(batch, b, ctx) {
   const C = MAT.concrete, conc = '#988e7d', brick = '#6d4a3c', cap = '#a0967f';
   const flat = { ...ctx, spec: { ...ctx.spec, wall: brick, mat: MAT.brick, trim: cap, trimMat: C, pattern: 'plain', ground: undefined, cornice: 'none', plinth: 0.3, plinthColor: conc, plinthMat: C } };
   const block = (ring, h) => { addLevel(batch, { footprint: ring, height: h - 1.7, color: '#a09a8c' }, 0, [], flat, { flat: true }); const r = cleanRing(ring, true); batch.sweep(r, [[0.02, 0], [0.12, 0], [0.12, 1.7], [-0.6, 1.7]], h - 1.7, cap, C); };
-  block(rect(-820, 463, -763, 497), 12.9); block([[-815.4, 497], [-797, 497], [-797, 509.6], [-816.6, 509.6]], 12); block(rect(-790.6, 496, -784.4, 507), 13.2); block(rect(-783, 497, -770.4, 505), 9.4); block(rect(-774, 496, -763, 501), 13.4);
+  block(rect(-818.8, 469, -763, 497), 12.9); block(rect(-804.3, 463.7, -800, 469.4), 12.9); block(rect(-769, 463.7, -765.6, 469.4), 12.9); block(rect(-789.4, 466.8, -769, 469.4), 10.6);
+  { const f = face(-789.4, 466.8, -769, 466.8, 0, -1), g0 = earth(batch, f, 10, 1); glazing(batch, f, 0.6, f.L - 0.6, g0, g0 + 4.6, 0.1, { bay: 1.7, rows: [g0 + 2.5] }); }
+  block([[-815.4, 497], [-797, 497], [-797, 509.6], [-816.6, 509.6]], 12); block(rect(-790.6, 496, -784.4, 507), 13.2); block(rect(-783, 497, -770.4, 505), 9.4); block(rect(-774, 496, -763, 501), 13.4);
   // Entrance hall on the east side.
   addLevel(batch, { footprint: rect(-764, 468.4, -751.6, 495), height: 12.9, color: '#a09a8c' }, 0, [], { ...flat, spec: { ...flat.spec, wall: conc, mat: C, pattern: 'plain' } }, {});
   const e = face(-751.6, 468.4, -751.6, 495, 1, 0), g = Math.max(earth(batch, e, 6, 2), earth(batch, e, 20, 2));
@@ -308,7 +330,7 @@ function rarig(batch, b, ctx) {
     for (let x = -819; x < -760; x += 2) { batch.box(x, 14.6, 500.4, 0.3, 1, 7, conc, 0, C); batch.box(x, 14.6, 461, 0.3, 1, 4, conc, 0, C); }
     for (let z = 498; z < 504; z += 2) batch.box(-790.2, 14.6, z, 61, 1, 0.3, conc, 0, C);
   });
-  for (let x = -818; x <= -761; x += 9.4) for (const z of [501.8, 461]) batch.cylinder(x, groundAt(x, z) - batch.y - 0.8, z, 0.62, 0.55, 14 - groundAt(x, z) + batch.y, cap, 16, C);
+  for (const [x, z] of [...[-816.2, -804.3, -794.2, -784.2, -774.2, -762.2].map((x) => [x, 464.1]), ...[-818, -808.6, -799.2, -789.8, -780.4, -771, -761.6].map((x) => [x, 501.8])]) batch.cylinder(x, groundAt(x, z) - batch.y - 0.8, z, 0.62, 0.55, 14 - groundAt(x, z) + batch.y, cap, 16, C);
   for (let z = 470; z < 500; z += 9.4) batch.cylinder(-761.6, groundAt(-761.6, z) - batch.y - 0.8, z, 0.62, 0.55, 14 - groundAt(-761.6, z) + batch.y, cap, 16, C);
 }
 
@@ -486,7 +508,7 @@ const rapson = {
 
 export const CAMPUS = {
   Armory: armory, 'Eddy Hall': eddy, 'Nicholson Hall': nicholson, 'Kenneth H Keller Hall': keller, 'Mayo Memorial Building': mayo, 'Moos Health Sciences Tower': moos,
-  'Social Sciences Building': westTower(51.3), 'Heller Hall': westTower(44.3), 'O. Meredith Wilson Library': wilson, 'Rarig Center': { replace: rarig, entrances: [] },
+  'Social Sciences Building': westTower(51.3, { ground: 'plain' }), 'Heller Hall': westTower(44.3), 'O. Meredith Wilson Library': wilson, 'Rarig Center': { replace: rarig, entrances: [] },
   'Carlson School of Management': carlson, 'Herbert M. Hanson Jr. Hall': { replace: hanson, entrances: [] }, 'Elmer L. Andersen Library': andersen, 'Ted Mann Concert Hall': tedMann,
   'Pioneer Hall': pioneer, 'Comstock Hall': comstock, 'University Recreation and Wellness Center': recWest, 'University Recreation & Wellness Center': recEast, '3M Arena': mariucci, 'Ralph Rapson Hall': rapson
 };

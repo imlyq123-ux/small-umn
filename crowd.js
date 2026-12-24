@@ -1,8 +1,10 @@
 import * as THREE from './vendor/three.module.js';
 import { groundAt, topFloorAt } from './terrain.js';
+import { loadPlants } from './foliage.js';
 import { groundOffsetAt } from './streets.js';
 import { now as clock, trafficNear } from './traffic.js';
-import { crowdMesh, loadPeople, packed } from './people.js';
+import { quality } from './quality.js';
+import { FOLK, crowdMesh, loadPeople, packed, sendFolk } from './people.js';
 
 // Who is about on campus and where: people walking the mapped footpaths (alone, in pairs, in threes), standing
 // about in small groups, waiting at stops, sitting on benches, and riding on the boats.
@@ -25,6 +27,18 @@ const palette = Object.fromEntries(Object.entries(COLOURS).map(([k, v]) => [k, A
 const busy = (x, z) => (Math.abs(x + 225) < 80 && z > -200 && z < 245) || (z > 90 && z < 175 && x > -430 && x < 520);
 const AREA = { x: -1010, z: -540, w: 1740, h: 980, k: 2 };
 
+/** Worked out ahead by build_crowd.py: { routes, people, lines }, or nothing, and then it is all worked out here. */
+export const crowdPlan = (new URLSearchParams(location.search).has('plan') ? Promise.reject() : fetch(new URL('crowd.json.gz', import.meta.url)).then((r) => (r.ok ? new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).json() : null))).catch(() => null);
+const sums = (a, k = 0.01) => { let v = 0; return a.map((d) => (v += d) * k); }; // centimetres, each as the step from the last
+const steps = (a, k = 100) => { let v = 0; return a.map((x) => { const q = Math.round(x * k), d = q - v; v = q; return d; }); };
+/** The shape of a line, small enough to keep. */
+export const packLine = ({ pts, y }) => [steps(pts.map((p) => p[0])), steps(pts.map((p) => p[1])), steps(y)];
+export function unpackLine([x, z, y]) {
+  const X = sums(x), Z = sums(z), s = new Float32Array(X.length);
+  for (let i = 1; i < s.length; i++) s[i] = s[i - 1] + Math.hypot(X[i] - X[i - 1], Z[i] - Z[i - 1]);
+  return { pts: X.map((v, i) => [v, Z[i]]), y: Float32Array.from(sums(y)), s, total: s.at(-1) || 1 };
+}
+
 /** Half-metre map of what a person cannot walk through at ground level. */
 function obstacles(data, props, trees, walls) {
   const c = document.createElement('canvas');
@@ -36,6 +50,13 @@ function obstacles(data, props, trees, walls) {
   for (const b of data.buildings) {
     if ((b.minHeight ?? 0) > 2.2) continue;
     g.beginPath(); ring(b.footprint); (b.holes ?? []).forEach(ring); g.fill('evenodd'); g.stroke();
+    if (b.open) {
+      g.globalCompositeOperation = 'destination-out';
+      for (const o of b.open.spaces) if (!o.raised) { g.beginPath(); ring(o.ring); g.fill(); g.stroke(); }
+      g.globalCompositeOperation = 'source-over';
+      for (const part of b.open.bands[0].parts) { g.beginPath(); part.forEach(ring); g.fill('evenodd'); g.lineWidth = 0.4; g.stroke(); g.lineWidth = 0.9; }
+      for (const o of b.open.spaces) for (const [x, z, half] of o.columns) { g.beginPath(); g.arc(x, z, half + 0.3, 0, 7); g.fill(); }
+    }
   }
   for (const w of data.water) { g.beginPath(); ring(w.polygon); g.fill(); }
   const dot = (x, z, r) => { g.beginPath(); g.arc(x, z, r, 0, 7); g.fill(); };
@@ -98,6 +119,11 @@ function walkways(data, blocked, makeRoute) {
   return { routes, joints };
 }
 
+// Metres: up to where the first three levels of detail are used, how far people are drawn, and throw shadows
+const LEVELS = [5.5, 42, 80], REACH = 230, SHADOWS = 42;
+const ROOM = [8, 44, 110, 900]; // most of one model at each level
+const WRAPPED = ~3; // bits of what is only worn in bad weather, or carried (see build_people.py): all but bag and phone
+
 export function createCrowd(data, { makeRoute, sampleRoute }, riders) {
   const group = new THREE.Group(), people = [];
   let kit = null, meshes = null, joints = null, seed = 7;
@@ -137,13 +163,13 @@ export function createCrowd(data, { makeRoute, sampleRoute }, riders) {
     } else if (chilly && !(p.clip === 'row')) { p.style = a < 0.3 ? 2 : 1; if (b < 0.3) bits |= 4; if (d < 0.6) bits |= 256; }
     if (/hone$/.test(clip)) bits |= 2;
     p.bits = bits; p.does = clip;
-    p.away = !p.ride && (p.rank > clock.foot || ((cold || wet) && seated));
+    p.away = !p.ride && (p.rank > clock.foot * (0.5 + 0.5 * quality.people) || ((cold || wet) && seated));
     p.dyes = [...p.colours.map(packed), packed(bits & 128 ? p.boots : p.shoes), packed(wet || p.style === 2 ? p.shell : p.coat), packed(p.hat), (p.print ?? 0) + 8 * p.style + 32 * p.shape];
   }
 
   function populate(props, trees, walls) {
     const blocked = obstacles(data, props, trees, walls), net = walkways(data, blocked, makeRoute);
-    joints = net.joints;
+    joints = net.joints; paths = net.routes;
     const clearAround = (x, z, r) => { for (let i = 0; i < 8; i++) if (blocked(x + Math.cos(i * 0.785) * r, z + Math.sin(i * 0.785) * r)) return false; return !blocked(x, z); };
     // Walkers: about one every 9 m of path in the busy parts, one every 45 m elsewhere
     for (const sh of net.routes) {
@@ -195,13 +221,44 @@ export function createCrowd(data, { makeRoute, sampleRoute }, riders) {
         someone({ pos: [x + Math.cos(r) * o + Math.sin(r) * f, y - (stone ? 0 : 0.012), z - Math.sin(r) * o + Math.cos(r) * f], still: true, turn: Math.atan2(Math.cos(r), Math.sin(r)), clip: rnd() < 0.5 ? 'sit' : 'sitPhone', bag: false, size: 1, tip: 'Sitting outside' });
       }
     }
+  }
+  /** The same people and paths as populate leaves behind, from the file. */
+  const KEPT = ['model', 'r', 'size', 'bag', 'rank', 'phase', 'dist', 'dir', 'side', 'walked', 'order', 'speed', 'clip', 'still', 'turn', 'title', 'tip', 'skin', 'shape', 'print', 'whim'];
+  const hex = (o) => `#${o.getHexString()}`, dyes = new Map(), dye = (h) => { if (!dyes.has(h)) dyes.set(h, new THREE.Color(h)); return dyes.get(h); };
+  let paths = [];
+  function plan() {
+    const short = (v) => (typeof v === 'number' ? Math.round(v * 1e4) / 1e4 : Array.isArray(v) ? v.map(short) : v), at = new Map(paths.map((sh, i) => [sh, i])), who = new Map(people.map((p, i) => [p, i]));
+    return {
+      routes: paths.map((sh) => [packLine(sh), steps(sh.room.map((r) => r[0])), steps(sh.room.map((r) => r[1])), sh.ends, sh.busy]),
+      people: people.filter((p) => !p.ride).map((p) => [KEPT.map((k) => short(p[k]) ?? null), p.sh ? at.get(p.sh) : -1, p.lead ? who.get(p.lead) : -1, p.pos.map(short), [...p.colours, p.shoes, p.boots, p.coat, p.shell, p.hat].map(hex)])
+    };
+  }
+  function recall({ routes, people: list }) {
+    paths = routes.map(([line, lo, hi, ends, busy]) => { const a = sums(lo), b = sums(hi); return Object.assign(unpackLine(line), { room: a.map((v, i) => [v, b[i]]), ends, busy }); });
+    joints = new Map();
+    for (const sh of paths) sh.ends.forEach((k, end) => { if (k) { if (!joints.has(k)) joints.set(k, []); joints.get(k).push({ sh, end }); } });
+    for (const [kept, sh, lead, pos, [top, legs, hair, bag, shoes, boots, coat, shell, hat]] of list) {
+      const p = { id: `P:${people.length}`, sex: kit.people[kept[0]].sex, kerb: 0, shown: false, pos, colours: [top, legs, hair, bag].map(dye), shoes: dye(shoes), boots: dye(boots), coat: dye(coat), shell: dye(shell), hat: dye(hat) };
+      KEPT.forEach((k, i) => { if (kept[i] !== null) p[k] = kept[i]; });
+      if (sh >= 0) p.sh = paths[sh];
+      if (lead >= 0) p.lead = people[lead];
+      people.push(p);
+    }
+  }
+  function board() {
     for (const r of riders) someone({ still: true, bag: false, tip: 'On the river', ...r, colours: r.colours?.map((c) => new THREE.Color(c)) ?? [pick(palette.top), pick(palette.legs), pick(palette.hair.dark), palette.bag[0]] });
   }
 
-  const ready = Promise.all([loadPeople(), fetch('./props.json').then((r) => r.json()), fetch('./foliage.json').then((r) => r.json()).catch(() => ({ trees: [] })), fetch('./bridges.json').then((r) => r.json()).catch(() => ({ walls: [] }))]).then(([k, props, foliage, { walls }]) => {
+  const ready = Promise.all([loadPeople(), crowdPlan]).then(async ([k, baked]) => {
     kit = k;
-    populate(props, foliage.trees ?? [], walls);
-    meshes = kit.people.map((p) => [8, 44, 170].map((room, level) => { const m = crowdMesh(p, level, kit.frames, room); m.castShadow = level < 2; group.add(m); return m; }));
+    if (baked) recall(baked);
+    else {
+      const [props, foliage, { walls }] = await Promise.all([fetch('./props.json').then((r) => r.json()), loadPlants(), fetch('./bridges.json').then((r) => r.json()).catch(() => ({ walls: [] }))]);
+      populate(props, Array.from({ length: foliage.trees }, (_, i) => [foliage.x[i], foliage.z[i], foliage.h[i]]), walls);
+    }
+    board();
+    turn = 0; // look round for them at once
+    meshes = kit.people.map((p) => ROOM.map((room, level) => { const m = crowdMesh(p, level, kit.frames, room); group.add(m); return m; }));
   });
 
   // --- movement
@@ -244,39 +301,64 @@ export function createCrowd(data, { makeRoute, sampleRoute }, riders) {
     p.placed = true;
   }
 
-  const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(0, 0, 0, 'YZX'), v3 = new THREE.Vector3(), size = new THREE.Vector3(), look = new THREE.Vector3();
-  let outfit = '', turn = 0;
+  const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(0, 0, 0, 'YZX'), v3 = new THREE.Vector3(), size = new THREE.Vector3();
+  const frustum = new THREE.Frustum(), ball = new THREE.Sphere();
+  let outfit = '', turn = 0, clock_ = 0, near = [], rest = [], scale = 0;
   const last = new THREE.Vector3(1e9, 0, 0);
+  const notes = new Float32Array(FOLK.array.length);
+  let noted = 0;
+  /** Notes down someone at m4 for this frame; what draws them gets the number. */
+  function note(p, clip, phase) {
+    if (noted >= FOLK.room) return -1;
+    const at = noted * FOLK.size;
+    m4.toArray(notes, at);
+    notes[at + 16] = clip * (kit.frames + 1); notes[at + 17] = phase; notes[at + 18] = p.bits; notes[at + 19] = p.skin;
+    for (let k = 0; k < 8; k++) notes[at + 20 + k] = p.dyes[k];
+    return noted++;
+  }
   const inRoad = []; // people the traffic should stop for
+  const placeOf = (p) => (p.ride ? p.ride.pose[0].p : p.pos);
+  /** Moves someone by all the time that has passed since it was last done. */
+  const catchUp = (p, close) => { const owed = clock_ - (p.then ?? clock_); p.then = clock_; if (owed > 0) step(p, owed, close); };
+  /** Splits the crowd into those who may come into sight before this is asked again and everybody else. */
+  function survey(eye, reach) {
+    near = []; rest = [];
+    for (const p of people) {
+      const at = placeOf(p);
+      if (Math.hypot(at[0] - eye.x, at[2] - eye.z) < reach + 12) near.push(p); else { p.shown = false; rest.push(p); }
+    }
+  }
   function update({ dt, mode, eye, camera, pxPerMetre, now }, on) {
     inRoad.length = 0;
     group.visible = on && (mode === 'walk' || pxPerMetre > 1.8);
     if (!meshes || !group.visible) return;
-    const key = `${clock.weather}${Math.round(clock.hour * 2)}`;
+    const key = `${clock.weather}${Math.round(clock.hour * 2)}${quality.level}`;
     if (key !== outfit) { outfit = key; people.forEach(dress); }
-    const jumped = mode === 'walk' && Math.hypot(eye.x - last.x, eye.z - last.z) > 12;
+    const moved = Math.hypot(eye.x - last.x, eye.z - last.z), jumped = mode === 'walk' && moved > 12;
     last.copy(eye);
-    const walking = mode === 'walk', reach = walking ? 230 : 900 / pxPerMetre, secs = now / 1000;
-    for (const levels of meshes) for (const m of levels) m.count = 0;
-    camera.getWorldDirection(look);
-    turn++;
-    for (const p of people) {
-      const dx = p.pos[0] - eye.x, dz = p.pos[2] - eye.z;
+    const walking = mode === 'walk', reach = walking ? REACH * quality.reach : 900 / pxPerMetre, secs = now / 1000, detail = quality.detail;
+    clock_ += dt;
+    for (const levels of meshes) for (const m of levels) { m.shown.length = m.hidden.length = 0; m.userData.bits = 0; }
+    noted = 0;
+    camera.updateMatrixWorld();
+    frustum.setFromProjectionMatrix(m4.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    if (turn++ % 30 === 0 || jumped || moved > 8 || Math.abs(reach / scale - 1) > 0.05) { survey(eye, reach); scale = reach; }
+    for (let i = turn % 16; i < rest.length; i += 16) if (!rest[i].still && !rest[i].away) catchUp(rest[i], false); // out of sight: now and then will do
+    for (const p of near) {
+      let dx = p.pos[0] - eye.x, dz = p.pos[2] - eye.z;
       let d = Math.hypot(dx, dz);
       if (p.ride) {
         const { p: at, yaw } = p.ride.pose[0], c = Math.cos(yaw), s = Math.sin(yaw);
         p.pos[0] = at[0] + c * p.at[0] + s * p.at[2]; p.pos[1] = at[1] + p.at[1]; p.pos[2] = at[2] - s * p.at[0] + c * p.at[2];
-        p.turn = -yaw + p.face; d = Math.hypot(p.pos[0] - eye.x, p.pos[2] - eye.z);
-      } else if (!p.still) {
-        if (p.away) continue;
-        if (d < 50) { step(p, dt + (p.owed ?? 0), true); p.owed = 0; }
-        else if (d < reach + 5) { p.owed = (p.owed ?? 0) + dt; if ((turn + p.model) % 3 === 0) { step(p, p.owed, true); p.owed = 0; } }
-        else { p.owed = (p.owed ?? 0) + dt; if ((turn + p.model) % 12 === 0) { step(p, p.owed, false); p.owed = 0; } } // out of sight: now and then will do
-      }
+        p.turn = -yaw + p.face; dx = p.pos[0] - eye.x; dz = p.pos[2] - eye.z; d = Math.hypot(dx, dz);
+      } else if (!p.still && !p.away && (d < 32 || (turn + p.model) % (d < 90 ? 2 : 4) === 0)) catchUp(p, d < reach + 5);
       if (jumped && !p.ride) p.ghost = d < 3.2; // nobody in the viewer's face on arrival
       else if (p.ghost && d > 5) p.ghost = false;
       p.shown = !p.away && !p.ghost && d < reach && (!p.ride || (p.ride.visible && p.ride.drawn !== false));
-      if (!p.shown || (walking && d > 14 && dx * look.x + dz * look.z < -4)) continue;
+      if (!p.shown) continue;
+      ball.center.set(p.pos[0], p.pos[1] + 0.9, p.pos[2]); ball.radius = 1.6;
+      const seen = frustum.intersectsSphere(ball);
+      if (!seen && (d > SHADOWS || !walking)) continue;
       const clip = kit.clipIndex[p.idle ? (p.bits & 64 ? 'hold' : p.bits & 2 ? 'phone' : 'idle') : p.does], seconds = kit.clips[clip][1];
       // Down off the kerb when crossing a street
       if (!p.ride && (d < 60 || !p.still) && walking) {
@@ -285,26 +367,31 @@ export function createCrowd(data, { makeRoute, sampleRoute }, riders) {
         p.kerb += (road - p.kerb) * Math.min(1, dt * 9);
         if (road < 0 && !p.still) inRoad.push(p);
       }
-      let level = walking ? (d < 9 ? 0 : d < 42 ? 1 : 2) : pxPerMetre > 14 ? 1 : 2;
-      const levels = meshes[p.model];
-      while (level < 2 && levels[level].count >= levels[level].room) level++;
-      const mesh = levels[level], n = mesh.count;
-      if (n >= mesh.room) continue;
+      let level = walking ? (d < LEVELS[0] ? 0 : d < LEVELS[1] * detail ? 1 : d < LEVELS[2] * detail ? 2 : 3) : pxPerMetre > 14 ? 1 : pxPerMetre > 7 ? 2 : 3;
+      const levels = meshes[level < 3 ? p.model : p.sex === 'f' ? 0 : 5]; // so far off, one body of each sex does for all
+      while (level < 3 && levels[level].shown.length >= levels[level].room) level++;
       let px = p.pos[0], pz = p.pos[2];
       if (walking && d < 0.9 && !p.ride) { const k = (0.9 - d) / Math.max(d, 0.05); px += dx * k; pz += dz * k; } // step round the viewer
-      m4.compose(v3.set(px, p.pos[1] + 0.012 + p.kerb, pz), q.setFromEuler(e.set(0, -p.turn, 0)), size.setScalar(p.size)).toArray(mesh.instanceMatrix.array, n * 16);
+      m4.compose(v3.set(px, p.pos[1] + 0.012 + p.kerb, pz), q.setFromEuler(e.set(0, -p.turn, 0)), size.setScalar(p.size));
       const phase = p.beat ? p.beat() : seconds ? (secs / seconds + p.phase) % 1 : (p.walked / (kit.people[p.model].stride[clip] * p.size)) % 1;
-      const at = mesh.extra.act.array, i = n * 4;
-      at[i] = clip * (kit.frames + 1); at[i + 1] = phase; at[i + 2] = p.bits; at[i + 3] = p.skin;
-      const A = mesh.extra.dyeA.array, B = mesh.extra.dyeB.array;
-      for (let k = 0; k < 4; k++) { A[i + k] = p.dyes[k]; B[i + k] = p.dyes[4 + k]; }
-      mesh.count = n + 1;
+      // Near ones throw the shadow of a plainer model, and so do those behind the camera
+      const shade = d < 3 ? 1 : 2, casts = walking && d < SHADOWS && (!seen || level !== shade);
+      if (!seen && !casts) continue;
+      const n = note(p, clip, phase);
+      if (n < 0) continue;
+      if (seen) { levels[level].shown.push(n); levels[level].userData.bits |= p.bits; }
+      if (casts) { levels[shade].hidden.push(n); levels[shade].userData.bits |= p.bits; }
     }
+    let first = 0;
     for (const levels of meshes) for (const m of levels) {
+      m.first.value = first;
+      for (const list of [m.shown, m.hidden]) for (const n of list) if (first < FOLK.room) FOLK.array.set(notes.subarray(n * FOLK.size, (n + 1) * FOLK.size), FOLK.size * first++);
+      m.count = first - m.first.value;
+      m.userData.seen = Math.min(m.count, m.shown.length);
       m.visible = m.count > 0;
-      if (!m.count) continue;
-      for (const a of [m.instanceMatrix, ...Object.values(m.extra)]) { a.clearUpdateRanges?.(); a.addUpdateRange?.(0, m.count * a.itemSize); a.needsUpdate = true; }
+      m.geometry.setDrawRange(0, m.userData.bits & WRAPPED ? Infinity : m.geometry.userData.plain);
     }
+    if (first) sendFolk();
   }
-  return { group, people, update, inRoad, ready };
+  return { group, people, update, inRoad, ready, plan };
 }

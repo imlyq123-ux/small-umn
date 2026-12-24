@@ -1,7 +1,7 @@
 """Build street surfaces, kerbs and markings from OpenStreetMap, LiDAR and the aerial image.
 
 Reads osm_raw.json, osm_cache/bridge.json (freight tracks), campus_data.json, lidar_cache/{ground.npy,grids.npz,naip.png}; writes
-street_surfaces.json and textures/ground_macro.webp, which streets.js draws.
+street_surfaces.json for the other build scripts, streets.bin.gz (the same, packed) and textures/ground_macro.webp for the page.
 
 Kerb positions are measured: ground returns are averaged along each street, and the 10-15 cm step
 at the kerb shows up clearly in the cross-section. lidar_cache/ground.npy holds the class 2 returns
@@ -23,6 +23,8 @@ from shapely.geometry import LineString, MultiLineString, Point, Polygon, box
 from shapely.geometry.polygon import orient
 from shapely.ops import linemerge, unary_union
 from shapely.strtree import STRtree
+
+import pack_streets
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 CLAT, CLON = 44.9748, -93.2325
@@ -1202,6 +1204,9 @@ def rounded(row, cut=1.6):
 slab_out, core = [rounded(r) for r in slab_out], [rounded(r) for r in core]
 
 aprons = [[0, rings] for rings in tiles(apron, .08, 2, .6)]
+from clear_ways import KELLER_FLOOR, KELLER_RIM, PLAZA_ROAD, Ways
+
+ways_ = Ways(data)                                         # no parked car stands across a driveway
 out = {
     "plazas": plaza_cells,
     "borders": borders,
@@ -1216,7 +1221,7 @@ out = {
         "bike": tiles(bikeways.intersection(AREA), .06, 2),
         "brick": tiles(bricks.intersection(AREA), .1, 2),
         "ballast": tiles(ballast, .1, 1),
-        "soil": tiles(soils.intersection(AREA), .1, 1),
+        "soil": tiles(soils.intersection(AREA).difference(Polygon(PLAZA_ROAD)), .1, 1) + [[KELLER_RIM + KELLER_FLOOR[::-1]]],
         "flush": tiles(flush, .05, 2),
         "flushConcrete": tiles(flush_concrete, .05, 2),
         "asphalt": tiles(asphalt, .04, 2),
@@ -1241,13 +1246,14 @@ out = {
     "rail": {"street": rail_out(rail_street, False, False), "sunk": rail_out(rail_street + rail_open + rail_freight, False, True),
              "deck": rail_deck, "open": rail_out(rail_open, False, False), "freight": rail_out(rail_freight, False, False)},
     "stalls": stalls,
-    "parked": stall_pos,
-    "curbside": street_cars,
+    "parked": [c for c in stall_pos if not ways_.across(*c)],
+    "curbside": [c for c in street_cars if not ways_.across(*c)],
     "movedTrees": moved,
     "tile": [MIN_X, MIN_Z, TILE, MAX_X, MAX_Z],
 }
 with open(ROOT + "/street_surfaces.json", "w") as f:
     json.dump(out, f, separators=(",", ":"))
+pack_streets.write(out, ROOT + "/streets.bin.gz")
 print({k: (len(v), len(json.dumps(v)) // 1024) for k, v in out["surfaces"].items()})
 print({k: (len(v), len(json.dumps(v)) // 1024) for k, v in out.items()})
 print({k: len(v) for k, v in marks.items()}, Counter(s[3] for s in symbols), Counter(r[4] for r in ramps))

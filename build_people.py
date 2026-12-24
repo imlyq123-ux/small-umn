@@ -350,10 +350,10 @@ def person(p):
             last = r; out.append(r)
         Rr = np.array(out); Rr = np.stack([np.convolve(np.pad(Rr[:, k], 1, 'edge'), [.25, .5, .25], 'valid') for k in range(Rr.shape[1])], 1)
         return np.stack([a + ((Rr[i] + thick(i, th)) * np.cos(th))[:, None] * frame(i)[0] + ((Rr[i] + thick(i, th)) * np.sin(th))[:, None] * frame(i)[1] for i, a in enumerate(axis)])
-    def lay(G, wear, flag, area, bone=None, k=14):
+    def lay(G, wear, flag, area, bone=None, k=14, leg=None):
         a, b = G.shape[:2]; P = G.reshape(-1, 3); T = np.array([t for i in range(a - 1) for j in range(b - 1) for t in ([i * b + j, (i + 1) * b + j, i * b + j + 1], [i * b + j + 1, (i + 1) * b + j, (i + 1) * b + j + 1])])
         if bone: Wt = np.zeros((len(P), len(BONES))); Wt[:, BONES.index(bone)] = 1
-        else: d, i = near.query(P, k); g = 1 / (d + .15) ** 2; Wt = (hold[i] * g[..., None]).sum(1); Wt /= Wt.sum(1, keepdims=True)
+        else: d, i = near.query(P, k); g = 1 / (d + .15) ** 2; Wt = (hold[i] * g[..., None]).sum(1); Wt[:, [i for i, n in enumerate(BONES) if leg and n.endswith({'L': 'R', 'R': 'L'}[leg])]] = 0; Wt /= Wt.sum(1, keepdims=True)
         x, y, w_, h_ = AREA['plain']; parts.append(dict(V=P, UV=np.full((len(P), 2), [(x + w_ / 2) / SIZE, (y + h_ / 2) / SIZE]), T=T, W=Wt, wear=wear, prop=flag, area=area))
     X_, Y_, Z_ = np.eye(3); trunk_ = np.isin(boss, ['root', 'spine1', 'spine2', 'chest', 'clavL', 'clavR', 'thighL', 'thighR', 'neck']); crotch = J['thighL'][1]
     hem, top_ = crotch - 1.55, J['neck'][1] + .42; ys_ = np.r_[hem, np.linspace(hem + .02, top_, 30)]; cz = np.array([soft[trunk_ & (np.abs(soft[:, 1] - y) < .4)][:, 2].mean() for y in ys_]); cz = np.convolve(np.pad(cz, 2, 'edge'), np.ones(5) / 5, 'valid')
@@ -365,7 +365,7 @@ def person(p):
         def fr(i, ax=ax, a=a, b=b, c=c): u = unit(unit(b - a) * np.clip((13 - i) / 6, 0, 1) + unit(c - b) * np.clip((i - 7) / 6, 0, 1)); e = unit(np.cross(u, Z_)); return e, np.cross(u, e)
         lay(rings(ax, fr, pick, lambda i, th, n=len(ax): (-.12 if i == n - 1 else .24 + .06 * np.sin(i * 1.9 + 2 * th) - .05 * (i > n - 4)), 16, .3), 'coat', COAT, 'sleeve')
         k0, k1 = J['shin' + s], J['foot' + s]; leg = np.isin(boss, ['thigh' + s, 'shin' + s, 'foot' + s]) & (soft[:, 1] > k1[1] - .2)
-        up = np.linspace(.0, .46, 9); G = rings([k1 + (k0 - k1) * u - [0, .25, 0] for u in np.r_[up, .46]], lambda i: (X_, -Z_), leg, lambda i, th: .03 if i in (0, 9) else .07 + .02 * np.sin(i * 2.4 + th), 16, .25); lay(G, 'shoes', BOOTS, 'boot')
+        up = np.linspace(.0, .46, 9); G = rings([k1 + (k0 - k1) * u - [0, .25, 0] for u in np.r_[up, .46]], lambda i: (X_, -Z_), leg, lambda i, th: .03 if i in (0, 9) else .07 + .02 * np.sin(i * 2.4 + th), 16, .25); lay(G, 'shoes', BOOTS, 'boot', leg=s)  # the feet stand so close that a boot would also follow the other one
         if p['short']:
             hp = J['thigh' + s]; pts = [k1 + [0, .1, 0]] + [k1 + (k0 - k1) * u for u in np.linspace(.12, 1, 7)] + [k0 + (hp - k0) * u for u in np.linspace(.15, 1.12, 7)]; lay(rings(pts, lambda i: (X_, -Z_), leg, lambda i, th: .10 + .03 * np.sin(i * 1.7 + 2 * th), 16, .3), 'legs', WARM, 'warm')
     # Head: a knitted hat with a turned-up edge, a hood, a scarf
@@ -424,7 +424,8 @@ def person(p):
     for q in parts: q['V'] = q['V'] @ C.T
     return parts, A, anim, strides, max(q['V'][:, 1].max() for q in parts if q['prop'] == 0)
 
-BUDGET = [{'head': 2600, 'torso': 700, 'hands': 1300, 'legs': 500, 'cloth': 2500, 'shoes': 700, 'hair': 1500, 'eye': 120, 'plain': 700, 'canvas': 500, 'coat': 1500, 'sleeve': 1000, 'boot': 300, 'warm': 500, 'hat': 420, 'hood': 420, 'scarf': 360, 'umbrella': 160}, {'head': 420, 'torso': 120, 'hands': 160, 'legs': 100, 'cloth': 900, 'shoes': 160, 'hair': 620, 'eye': 0, 'plain': 150, 'canvas': 110, 'coat': 420, 'sleeve': 300, 'boot': 120, 'warm': 180, 'hat': 130, 'hood': 130, 'scarf': 110, 'umbrella': 160}, {'head': 90, 'torso': 30, 'hands': 40, 'legs': 40, 'cloth': 330, 'shoes': 40, 'hair': 130, 'eye': 0, 'plain': 50, 'canvas': 40, 'coat': 90, 'sleeve': 70, 'boot': 40, 'warm': 50, 'hat': 24, 'hood': 24, 'scarf': 20, 'umbrella': 90}]
+BUDGET = [{'head': 2600, 'torso': 700, 'hands': 1300, 'legs': 500, 'cloth': 2500, 'shoes': 700, 'hair': 1500, 'eye': 120, 'plain': 700, 'canvas': 500, 'coat': 1500, 'sleeve': 1000, 'boot': 300, 'warm': 500, 'hat': 420, 'hood': 420, 'scarf': 360, 'umbrella': 160}, {'head': 420, 'torso': 120, 'hands': 160, 'legs': 100, 'cloth': 900, 'shoes': 160, 'hair': 620, 'eye': 0, 'plain': 150, 'canvas': 110, 'coat': 420, 'sleeve': 300, 'boot': 120, 'warm': 180, 'hat': 130, 'hood': 130, 'scarf': 110, 'umbrella': 160}, {'head': 90, 'torso': 30, 'hands': 40, 'legs': 40, 'cloth': 330, 'shoes': 40, 'hair': 130, 'eye': 0, 'plain': 50, 'canvas': 40, 'coat': 90, 'sleeve': 70, 'boot': 40, 'warm': 50, 'hat': 24, 'hood': 24, 'scarf': 20, 'umbrella': 90},
+    {'head': 22, 'torso': 8, 'hands': 10, 'legs': 12, 'cloth': 120, 'shoes': 16, 'hair': 34, 'eye': 0, 'plain': 14, 'canvas': 14, 'coat': 44, 'sleeve': 32, 'boot': 16, 'warm': 18, 'hat': 10, 'hood': 10, 'scarf': 8, 'umbrella': 32}]
 
 def normals(V, T):
     k = np.unique(np.round(V, 5), axis=0, return_inverse=True)[1].ravel(); n = np.cross(V[T[:, 1]] - V[T[:, 0]], V[T[:, 2]] - V[T[:, 0]]); N = np.zeros((k.max() + 1, 3)); [np.add.at(N, k[T[:, c]], n) for c in range(3)]; return unit(N)[k]
@@ -459,7 +460,7 @@ def main():
             for q in parts:
                 want = int(bud[q['area']] * len(q['T']) / share[q['area']])
                 if want < 4: continue
-                if bud is BUDGET[2]: q = plain(q)
+                if bud in BUDGET[2:]: q = plain(q)
                 t = simplify(q, want); u, i = np.unique(t, return_inverse=True); w = q['W'][u]; o = np.argsort(-w, 1)[:, :4]; w = np.take_along_axis(w, o, 1); w /= w.sum(1, keepdims=True); w8 = np.round(w * 255).astype(int); w8[:, 0] += 255 - w8.sum(1)
                 P.append(q['V'][u]); N.append(q['N'][u]); U.append(q['UV'][u]); B.append(o); Wt.append(w8); M.append(np.tile([WEAR[q['wear']], q['prop']], (len(u), 1))); T.append(i.reshape(-1, 3) + n); n += len(u)
             P, N, U, B, Wt, M, T = map(np.concatenate, (P, N, U, B, Wt, M, T)); f, first = np.unique(T.ravel(), return_index=True); order = f[np.argsort(first)]; inv = np.empty(len(P), int); inv[order] = np.arange(len(order)); T = inv[T]; P, N, U, B, Wt, M = (a[order] for a in (P, N, U, B, Wt, M))

@@ -1,6 +1,7 @@
 import * as THREE from './vendor/three.module.js';
 import { groundAt } from './terrain.js';
 import { MAT, ROOM, styleRow, uniforms } from './facades.js';
+import { quality } from './quality.js';
 
 // Street-level detail for the commercial blocks: shop bays, signs, marquees, back-alley fittings and
 // apartment balconies. Everything is drawn into the caller's Batch in a wall's own axes (t along the
@@ -16,33 +17,21 @@ const SERIF = 'Georgia, "Times New Roman", "Liberation Serif", serif', SANS = 'H
 const SLAB = '"Rockwell", "Roboto Slab", Georgia, serif', NARROW = '"Arial Narrow", "Liberation Sans Narrow", "Roboto Condensed", Arial, sans-serif';
 const FONTS = [`700 100px ${SANS}`, `700 100px ${SERIF}`, `italic 700 100px ${SERIF}`, `800 100px ${NARROW}`, `600 100px ${SANS}`, `700 100px ${SLAB}`];
 
-/** All shop lettering, posters and neon on one canvas texture and in one mesh. */
-const SHEET = 4096;
+/** All lettering, posters and neon on one canvas texture and in one mesh. Painted and packed in build(). */
+const SHEET = 4096, FULL = 80; // pixels per metre at which landmark names are painted
 export class SignSheet {
   constructor() {
-    this.canvas = Object.assign(document.createElement('canvas'), { width: SHEET, height: SHEET });
-    this.c = this.canvas.getContext('2d');
-    this.x = 0; this.y = 2; this.row = 0;
+    this.c = document.createElement('canvas').getContext('2d'); // only to measure text
     this.cells = new Map();
     this.fronts = [];
-    this.v = { position: [], normal: [], uv: [], glow: [] };
+    this.v = { position: [], normal: [], finish: [], cell: [] };
   }
 
-  /** Reserve w × h pixels and paint them once; returns [u0, v0, u1, v1] or null when the sheet is full. */
+  /** A picture of w × h pixels, painted once for all signs that share its key. */
   cell(key, w, h, paint) {
-    if (this.cells.has(key)) return this.cells.get(key);
-    if (this.x + w + 4 > SHEET) { this.x = 0; this.y += this.row + 4; this.row = 0; }
-    if (this.y + h > SHEET - 2) return null;
-    const { c } = this;
-    c.save();
-    c.beginPath(); c.rect(this.x + 2, this.y, w, h); c.clip();
-    c.translate(this.x + 2, this.y);
-    paint(c, w, h);
-    c.restore();
-    const uv = [(this.x + 2.5) / SHEET, this.y + h - 0.5, (this.x + w + 1.5) / SHEET, this.y + 0.5]; // rows are turned into v in build()
-    this.x += w + 4; this.row = Math.max(this.row, h);
-    this.cells.set(key, uv);
-    return uv;
+    if (!this.v) return null; // details drawn later: their signs are already there
+    if (!this.cells.has(key)) this.cells.set(key, { w: Math.ceil(w), h: Math.ceil(h), paint, x: 0, y: 0 });
+    return this.cells.get(key);
   }
 
   /** A line of lettering for a face `aspect` times as wide as it is high. */
@@ -54,7 +43,7 @@ export class SignSheet {
       c.font = font; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillStyle = fg;
       if (stack) {
         const step = (h * 0.92) / label.length, k = Math.min(step / 82, (w * 0.8) / 76);
-        [...label].forEach((ch, i) => { c.setTransform(k, 0, 0, k, this.x + 2 + w / 2, this.y + h * 0.04 + step * (i + 0.5)); c.fillText(ch, 0, 4); });
+        [...label].forEach((ch, i) => { c.save(); c.translate(w / 2, h * 0.04 + step * (i + 0.5)); c.scale(k, k); c.fillText(ch, 0, 4); c.restore(); });
         return;
       }
       // Two lines when the name is long for its board.
@@ -79,37 +68,73 @@ export class SignSheet {
     this.quad(batch.y, [f.at(t1, y0, o + tilt), f.at(t0, y0, o + tilt), f.at(t0, y1, o), f.at(t1, y1, o)], [f.n[0], 0, f.n[1]], uv, glow);
   }
 
-  quad(y, p, n, [u0, v0, u1, v1], glow) {
-    const uv = [[u0, v0], [u1, v0], [u1, v1], [u0, v1]], { v } = this;
-    for (const i of [0, 1, 2, 0, 2, 3]) {
-      v.position.push(p[i][0], p[i][1] + y, p[i][2]); v.normal.push(...n); v.uv.push(...uv[i]); v.glow.push(glow);
-    }
+  quad(y, p, n, cell, glow, roughness = 0.55, metalness = 0) {
+    if (!cell || !this.v) return;
+    const { v } = this;
+    for (const q of p) { v.position.push(q[0], q[1] + y, q[2]); v.normal.push(...n); v.finish.push(glow, roughness, metalness); }
+    v.cell.push(cell);
+  }
+
+  /** Letters cut into or fixed to a wall: `lines` as wide as `width` metres, centred at scene height y. */
+  letters(f, t, y, o, width, lines, { color, font, lead, middle = 0.5, bleed = 1, roughness, metalness = 0 }) {
+    this.c.font = font;
+    const wide = Math.max(...lines.map((l) => this.c.measureText(l).width)) * bleed, w = Math.min(2040, wide * 3, width * FULL), k = w / wide, h = 100 * lead * k * lines.length;
+    const cell = this.cell(`letters${lines.join('/')}${width}${color}`, w, h, (c) => {
+      c.font = font; c.scale(k, k); c.fillStyle = color; c.textAlign = 'center'; c.textBaseline = 'middle';
+      lines.forEach((l, i) => c.fillText(l, wide / 2, 100 * lead * (i + middle)));
+    });
+    const p = f.at(t, y, o), dx = (f.n[1] * width) / 2, dz = (-f.n[0] * width) / 2, up = (width * h) / w / 2;
+    this.quad(0, [[p[0] - dx, p[1] - up, p[2] - dz], [p[0] + dx, p[1] - up, p[2] + dz], [p[0] + dx, p[1] + up, p[2] + dz], [p[0] - dx, p[1] + up, p[2] - dz]], [f.n[0], 0, f.n[1]], cell, 0, roughness, metalness);
   }
 
   build(group) {
-    if (!this.v.position.length) return;
-    const used = Math.min(SHEET, Math.ceil((this.y + this.row + 4) / 4) * 4), sheet = Object.assign(document.createElement('canvas'), { width: SHEET, height: used });
-    sheet.getContext('2d').drawImage(this.canvas, 0, 0);
-    this.canvas = null;
-    for (let i = 1; i < this.v.uv.length; i += 2) this.v.uv[i] = 1 - this.v.uv[i] / used;
+    const { v } = this;
+    this.v = null;
+    if (!v.cell.length) return;
+    // Rows of pictures of like height leave little room between them.
+    const cells = [...this.cells.values()].sort((a, b) => b.h - a.h || b.w - a.w), k = quality.detail < 1 ? 0.5 : 1;
+const rows = [];
+    let used = 2;
+    for (const cell of cells) {
+      let row = rows.find((q) => q.x + cell.w + 4 <= SHEET);
+      if (!row) { rows.push(row = { x: 0, y: used }); used += cell.h + 4; }
+      cell.x = row.x + 2; cell.y = row.y; row.x += cell.w + 4;
+    }
+    const high = Math.ceil(used / 8) * 8, sheet = Object.assign(document.createElement('canvas'), { width: SHEET * k, height: high * k }), c = sheet.getContext('2d');
+    for (const { x, y, w, h, paint } of cells) {
+      c.save(); c.scale(k, k);
+      c.beginPath(); c.rect(x, y, w, h); c.clip();
+      c.translate(x, y); paint(c, w, h);
+      c.restore();
+    }
+    this.cells.clear();
+    const uv = [], index = [];
+    v.cell.forEach(({ x, y, w, h }, i) => {
+      const u0 = (x + 0.5) / SHEET, u1 = (x + w - 0.5) / SHEET, v0 = 1 - (y + h - 0.5) / high, v1 = 1 - (y + 0.5) / high;
+      uv.push(u0, v0, u1, v0, u1, v1, u0, v1);
+      index.push(i * 4, i * 4 + 1, i * 4 + 2, i * 4, i * 4 + 2, i * 4 + 3);
+    });
     const g = new THREE.BufferGeometry();
-    for (const [name, size] of [['position', 3], ['normal', 3], ['uv', 2]]) g.setAttribute(name, new THREE.Float32BufferAttribute(this.v[name], size));
-    g.setAttribute('aGlow', new THREE.Float32BufferAttribute(this.v.glow, 1));
+    for (const [name, list, size] of [['position', v.position, 3], ['normal', v.normal, 3], ['uv', uv, 2], ['aFinish', v.finish, 3]]) g.setAttribute(name, new THREE.Float32BufferAttribute(list, size));
+    g.setIndex(index);
     const map = new THREE.CanvasTexture(sheet);
     map.colorSpace = THREE.SRGBColorSpace;
     map.anisotropy = 8;
-    const mat = new THREE.MeshStandardMaterial({ map, roughness: 0.55, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+    map.onUpdate = () => { sheet.width = sheet.height = 1; }; // the graphics card has it now
+    const mat = new THREE.MeshStandardMaterial({ map, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
     mat.onBeforeCompile = (s) => {
       s.uniforms.uNight = uniforms.uNight;
-      s.vertexShader = `attribute float aGlow; varying float vGlow;\n${s.vertexShader}`.replace('#include <begin_vertex>', '#include <begin_vertex>\nvGlow = aGlow;');
-      s.fragmentShader = `uniform float uNight; varying float vGlow;\n${s.fragmentShader}`
-        .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += diffuseColor.rgb * vGlow * (0.12 + 0.3 * uNight);');
+      s.vertexShader = `attribute vec3 aFinish; varying vec3 vFinish;\n${s.vertexShader}`.replace('#include <begin_vertex>', '#include <begin_vertex>\nvFinish = aFinish;');
+      s.fragmentShader = `uniform float uNight; varying vec3 vFinish;\n${s.fragmentShader}`
+        .replace('#include <map_fragment>', '#include <map_fragment>\nif (diffuseColor.a < 0.004) discard;')
+        .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = vFinish.y;')
+        .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = vFinish.z;')
+        .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += diffuseColor.rgb * vFinish.x * (0.12 + 0.3 * uNight);');
     };
     const mesh = new THREE.Mesh(g, mat);
     mesh.receiveShadow = true;
     mesh.renderOrder = 1;
     group.add(mesh);
-    this.v = null;
   }
 }
 
@@ -485,9 +510,9 @@ export function balcony(batch, f, t, y, w, deep, style, hex, slab = '#a29d92') {
     for (const [p, q] of [[a, a + 0.08], [b - 0.08, b]]) batch.slab(f, p, q, y, top, 0, deep - 0.08, hex, MAT.board);
     return;
   }
-  batch.slab(f, a, b, top - 0.05, top, deep - 0.07, deep - 0.02, hex, MAT.paint);
-  for (const p of [a, b - 0.05]) batch.slab(f, p, p + 0.05, top - 0.05, top, 0, deep - 0.02, hex, MAT.paint);
   batch.detail(() => {
+    batch.slab(f, a, b, top - 0.05, top, deep - 0.07, deep - 0.02, hex, MAT.paint);
+    for (const p of [a, b - 0.05]) batch.slab(f, p, p + 0.05, top - 0.05, top, 0, deep - 0.02, hex, MAT.paint);
     const n = Math.max(1, Math.round(w / 1.4));
     for (let i = 0; i <= n; i++) { const c = a + 0.03 + ((w - 0.06) * i) / n; batch.slab(f, c - 0.025, c + 0.025, y, top - 0.05, deep - 0.07, deep - 0.02, hex, MAT.paint); }
     if (style === 'glass') {

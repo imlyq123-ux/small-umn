@@ -92,9 +92,11 @@ export class Skin {
   mesh(material, { shadow = true } = {}) {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(this.p, 3));
-    g.setAttribute('normal', new THREE.Float32BufferAttribute(this.n, 3));
-    g.setAttribute('aSt', new THREE.Float32BufferAttribute(this.st, 2));
-    g.setAttribute('aKind', new THREE.Float32BufferAttribute(this.k, 1));
+    const n = new Int16Array((this.n.length / 3) * 4), free = (attribute) => attribute.onUpload(function () { this.array = n.subarray(0, 0); });
+    for (let i = 0, j = 0; i < this.n.length; i += 3, j += 4) for (let q = 0; q < 3; q++) n[j + q] = Math.round(this.n[i + q] * 32767);
+    g.setAttribute('normal', free(new THREE.BufferAttribute(n, 4, true)));
+    g.setAttribute('aSt', free(new THREE.Float32BufferAttribute(this.st, 2)));
+    g.setAttribute('aKind', free(new THREE.Float32BufferAttribute(this.k, 1)));
     g.computeBoundingSphere();
     const m = new THREE.Mesh(g, material);
     m.castShadow = shadow; m.receiveShadow = true;

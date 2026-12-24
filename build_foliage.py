@@ -1,4 +1,4 @@
-"""Measure every tree and shrub from lidar_cache/ (see fetch_lidar.py) → foliage.json.
+"""Measure every tree and shrub from lidar_cache/ (see fetch_lidar.py) → foliage.bin.gz (layout: write() below).
 
 trees:  [x, z, height, crown radius, height of the lowest leaves, kind, colour]
 shrubs: [x, z, height, radius, colour]
@@ -7,6 +7,7 @@ brush:  [x, z, height, radius, kind, colour, lean x, lean z, turn]   undergrowth
 Metres, relative to the ground at the plant. colour is 0xRGB, 4 bits each, relative to the campus
 average (8 = average). kind indexes KINDS; it is a guess from size, shape and aerial colour.
 """
+import gzip
 import json
 import os
 
@@ -22,6 +23,24 @@ KINDS = ["elm", "oak", "maple", "linden", "locust", "spruce", "pine", "ornamenta
 
 def path(name):
     return os.path.join(ROOT, name)
+
+
+
+def write(trees, shrubs, brush):
+    """foliage.bin.gz: the counts of trees, shrubs and brush (three uint32), then one row of int16 for every plant, a
+    column at a time and as differences: x and z (dm), height, radius and base (cm), kind, colour, lean x and z (cm),
+    turn (mrad, 32767: any). Plants are ordered along a grid, so neighbours are alike and compress."""
+    def grid(p):
+        return sorted(p, key=lambda q: (int(q[0] // 32), int(q[1] // 32), q[5] if len(q) == 7 else q[4], q[0]))
+    trees, shrubs, brush = grid(trees), grid(shrubs), grid(brush)
+    any_ = 32767
+    rows = [[x * 10, z * 10, h * 100, r * 100, b * 100, k, c, 0, 0, any_] for x, z, h, r, b, k, c in trees]
+    rows += [[x * 10, z * 10, h * 100, r * 100, 0, 8 + abs(int(x // 9) + int(z // 9)) % 2, c, 0, 0, any_] for x, z, h, r, c in shrubs]
+    rows += [[x * 10, z * 10, h * 100, r * 100, 0, k, c, lx * 100, lz * 100, turn[0] * 1000 if turn else any_] for x, z, h, r, k, c, lx, lz, *turn in brush]
+    a = np.round(np.array(rows, np.float64)).astype(np.int16)
+    a = np.diff(a, axis=0, prepend=np.zeros((1, a.shape[1]), np.int16)).T.astype("<i2")
+    with open(path("foliage.bin.gz"), "wb") as f:
+        f.write(gzip.compress(np.array([len(trees), len(shrubs), len(brush)], "<u4").tobytes() + a.tobytes(), 9, mtime=0))
 
 
 grids = np.load(path("lidar_cache/grids.npz"))
@@ -410,5 +429,67 @@ for i in rng.permutation(len(pts)):
 print(len(shrubs), "shrubs;", dict(zip(KINDS, np.bincount(kinds, minlength=len(KINDS)).tolist())))
 print("radius", np.percentile(radius, [5, 25, 50, 75, 95]).round(1), "base", np.percentile(base, [5, 25, 50, 75, 95]).round(1),
       "cone", np.percentile(cone, [5, 25, 50, 75, 95]).round(2), "mean colour", mean)
-with open(path("foliage.json"), "w") as f:
-    json.dump({"kinds": KINDS, "trees": trees, "shrubs": shrubs, "brush": brush}, f, separators=(",", ":"))
+# The plaza between Keller Hall and the parking ramp: one closed canopy to the scan, and grey in the aerial. Read off
+# the point cloud by hand: x, z, height, crown radius, kind.
+KELLER_TREES = [(37.5, 77.5, 8.5, 3.6, 2), (37.4, 84, 9.8, 4.5, 2), (38, 90, 7.5, 4, 2), (37.5, 96, 7.5, 4.2, 2), (37.8, 102.3, 7, 4, 2), (38, 108, 7, 3.8, 2),
+                (40.8, 54.2, 10.9, 3.4, 0), (41.3, 59, 11.5, 3.6, 0), (41.2, 64, 12.8, 3.9, 0), (45.1, 92.2, 5.8, 2.5, 4), (45.2, 100.2, 6.2, 2.6, 4), (45.2, 107.6, 5.2, 2.3, 4),
+                (56.2, 57.2, 4.3, 2.2, 4), (54.6, 92.2, 2.8, 1.1, 7), (54.6, 99.8, 2.8, 1, 7), (54.6, 107.2, 2.8, 1.1, 7), (56.2, 27.8, 8, 3.4, 4), (56.2, 34.8, 7.2, 3.3, 4), (56.2, 41.8, 7.1, 3.3, 4)]
+trees = [t for t in trees if not (32 < t[0] < 48 and 48 < t[1] < 112 or 52 < t[0] < 60 and 24 < t[1] < 60)]
+for x, z, h, r, k in KELLER_TREES:                       # square pits in the paving, where the green cells of the aerial had made one strip of grass
+    if x > 44 and z > 88 and not any(abs(p[0] - x) + abs(p[1] - z) < 2 for p in surfaces["pits"]):
+        surfaces["pits"].append([x, z, 0])
+for key in ("apron", "walk"):
+    surfaces["surfaces"][key] = [[r[0], *[q for q in r[1:] if not all(40 < x < 48 and 88 < z < 112 for x, z in q)]] for r in surfaces["surfaces"][key]]
+from clear_ways import KELLER_PATHS
+from shapely.geometry import LineString, Polygon
+floors = [[[[round(x, 2), round(z, 2)] for x, z in Polygon(s["ring"]).buffer(.6, join_style=2).exterior.coords[:-1]]] for b in data["buildings"] if "open" in b for s in b["open"]["spaces"]]     # under every porch, arcade and overhang
+floors += [[[[round(x, 2), round(z, 2)] for x, z in LineString(KELLER_PATHS[0][11:]).buffer(1.5, join_style=1).exterior.coords[:-1]]]]
+for f in floors:                                         # the floor of the passage, and the walk from the court to Mechanical Engineering
+    if f not in surfaces["surfaces"]["flushConcrete"]:
+        surfaces["surfaces"]["flushConcrete"].append(f)
+trees += [[x, z, h, r, round(h * .3, 1), k, 0x888] for x, z, h, r, k in KELLER_TREES]
+from clear_ways import KELLER_FLOOR, KELLER_RIM
+for (ax, az), (bx, bz), (cx_, cz_), (dx_, dz_) in zip(KELLER_RIM, KELLER_RIM[1:], KELLER_FLOOR, KELLER_FLOOR[1:]):     # shrubs on the step of the sunken garden
+    for f in np.arange(.15, 1, .9 / max(1, np.hypot(bx - ax, bz - az))):
+        brush.append([round((ax + (bx - ax) * f + cx_ + (dx_ - cx_) * f) / 2, 1), round((az + (bz - az) * f + cz_ + (dz_ - cz_) * f) / 2, 1), round(float(rng.uniform(.8, 1.5)), 2), .6, 8, 0x888, 0, 0])
+
+# Nobody plants a tree in the middle of a path: a trunk mapped there stands beside it.
+from clear_ways import Ways
+ways, counts = Ways(data), [0, 0]
+pit_tree = cKDTree(np.array([p[:2] for p in surfaces["pits"]]))              # a street tree takes its pit along
+from shapely import STRtree
+from shapely.geometry import Point, Polygon
+lanes = [Polygon(r[0], r[1:]).buffer(0) for r in surfaces["surfaces"]["asphalt"]]
+lane_tree = STRtree(lanes)
+in_lane = lambda x, z: bool(len(lane_tree.query(Point(x, z).buffer(.5), "intersects")))
+carried = []
+def beside(rows, small):
+    out = []
+    for p in rows:
+        q = ways.aside(p[0], p[1], .7 if small else 1.1, 1.6 if small else 2.4, 3.0, in_lane)
+        if q is None and not small and ways.tight(p[0], p[1], .45, 2.4) is None:
+            q = p[0], p[1]
+        near_pit, which = pit_tree.query(p[:2])
+        if q and not small and near_pit < 1 and q != (p[0], p[1]):
+            surfaces["pits"][which][:2] = q
+            carried.append(which)
+        counts[0] += q != (p[0], p[1])
+        if q is None or (small and q != (p[0], p[1])):
+            counts[1] += 1
+            continue
+        out.append([q[0], q[1], *p[2:]])
+    return out
+trees, shrubs = beside(trees, False), beside(shrubs, True)
+brush = beside([b for b in brush if b[2] > 3], False) + beside([b for b in brush if b[2] <= 3], True)
+# A pit without its tree is just a hole in the pavement.
+import pack_streets
+standing = cKDTree(np.array([p[:2] for p in trees]))
+pits = [p for p in surfaces["pits"] if standing.query(p[:2])[0] < 1.2]
+print("tree pits", len(surfaces["pits"]), "with a tree", len(pits))
+if carried or KELLER_TREES or len(pits) < len(surfaces["pits"]):
+    surfaces["pits"] = pits
+    with open(path("street_surfaces.json"), "w") as f:
+        json.dump(surfaces, f, separators=(",", ":"), ensure_ascii=False)
+    pack_streets.write(surfaces, path("streets.bin.gz"))
+print("plants on a way", counts[0], "of which left out", counts[1])
+write(trees, shrubs, brush)

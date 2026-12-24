@@ -31,6 +31,8 @@ del pts, cell, count
 dist, near = nd.distance_transform_edt(~np.isfinite(raw), return_indices=True)
 E = nd.median_filter(raw[tuple(near)], 3)
 GAP = dist * .5                                                              # metres to the nearest measured cell
+garage = np.s_[int((314 - Z0) * 2):int((342 - Z0) * 2), int((-195.4 - X0) * 2):int((-181 - X0) * 2)]   # under the garage roof, see build_terrain.py
+E[garage], GAP[garage] = -19.62, 0
 
 
 def sample(a, x, z):
@@ -189,7 +191,7 @@ for p, _ in lines:
             continue                                        # ledges of the river bluff
         walls.append({"q": q, "tall": tall, "y": y, "beside": beside, "L": L})
 # Walls the scan saw only in part, because a bridge springs from them.
-MANUAL = [[(-296.6, 168.5), (-296.6, 211.5)]]                              # west side of the Coffman lawn
+MANUAL = [[(-296.6, 168.5), (-296.6, 211.5)], [(-195.6, 306), (-195.6, 342.5)], [(-174.4, 200.4), (-174.4, 217)]]                              # west side of the Coffman lawn
 for q in MANUAL:
     l = LineString(q); zone = l.buffer(1.6)
     walls = [w for w in walls if LineString(w["q"]).intersection(zone).length < .4 * w["L"]]
@@ -215,7 +217,7 @@ for e in raw_osm:
     if len(q) > 1:
         feet.append((LineString(q), t["highway"]))
 feet_tree = shapely.STRtree([f[0] for f in feet])
-opened = {"gap": 0, "steps": 0, "kept": 0}
+opened, portals = {"gap": 0, "steps": 0, "kept": 0}, []
 
 
 def densify(l):
@@ -225,11 +227,11 @@ def densify(l):
 
 def walk_through(w):
     """The wall in the pieces left once every path has got through."""
-    if w["L"] == 1000:
-        return [w]
     l, cuts = LineString(w["q"]), []
     for k in feet_tree.query(l, "crosses"):
         way, kind = feet[k]
+        if w["L"] == 1000 and kind != "service":
+            continue
         x = l.intersection(way)
         for g in shapely.get_parts(x):
             g = g.centroid; s = way.project(g)
@@ -246,8 +248,13 @@ def walk_through(w):
             drop = abs(side[1] - side[0])
             vehicle = kind == "service"
             half = 3.2 if vehicle else 1.4
-            if not np.isfinite(drop) or along > .85 or drop > (.6 if vehicle else 2.6):
+            if not np.isfinite(drop) or along > .85 or drop > (1.6 if vehicle else 2.6):
                 opened["kept"] += 1
+                # A driveway that runs square into a high wall goes on inside it: a garage door.
+                if vehicle and drop >= 2.5 and along < .5 and not any(math.dist(c, q[:2]) < 4.4 for q in portals):
+                    out = -d if side[1] > side[0] else d
+                    e = (e1 - e0) / (math.dist(e0, e1) or 1); m = np.array([-e[1], e[0]]); m = m if m @ out > 0 else -m
+                    portals.append([round(float(v), 2) for v in (*(c + m * .32), min(side), *m, min(3.6, 2 * min(v, l.length - v) - .4, 9), min(2.6, drop - .35))])
                 continue
             if drop > .45 and not vehicle and stair_zone.distance(g) > 5:
                 n = max(3, round(drop / .16)); run = n * .33; up = d if side[1] > side[0] else -d
@@ -436,6 +443,16 @@ for w in walls:
 
 
 
+for w_ in out:                                            # the railing beside Bruininks Hall runs straight on to the plaza, as in the aerial
+    q = w_["p"]
+    if any(math.dist(k[:2], (-332.4, 96.9)) < 1.5 for k in (q[0], q[-1])):
+        bend = [k for k in q if k[1] > 88.5]
+        for k in bend:
+            k[0] = -335.2
+        end = q[0] if q[0][1] > q[-1][1] else q[-1]
+        end[1] = 100.4; end[2:] = [-5.5, -.36]
+
+
 def carve(poly, height):
     """Give the land inside an outline its own surface, whatever the grid says around it."""
     x0, z0, x1, z1 = poly.bounds
@@ -475,6 +492,18 @@ def deck_height(d):
 
 
 floors = [Polygon(d["rings"][0]) for d in bridges["decks"] if d["use"] == "walk"]
+# University Avenue at 14th: the pavement runs level up to the bridge. The survey smears the railway cutting into it.
+corner_deck = next(d for d in bridges["decks"] if d["name"] == "University Avenue and 14th")
+corner_top, corner_plate = deck_height(corner_deck), Polygon(corner_deck["rings"][0])
+for r in range(int((-527.4 - gz0) // step), int((-518 - gz0) // step) + 1):
+    for c in range(int((-346 - gx0) // step), int((-319 - gx0) // step) + 1):
+        x, z = gx0 + c * step, gz0 + r * step
+        kerb = float(sample(E, x, -518.5)[0]); f_ = min(1, max(0, (z + 525.4) / 6.9))
+        want = corner_top(x, min(z, -525.4)) * (1 - f_) + kerb * f_ - (.16 if corner_plate.contains(Point(x, z)) else 0)
+        if want > node.get((r, c), grid[r, c]):
+            node[r, c] = want
+            for cell in ((r, c), (r - 1, c), (r, c - 1), (r - 1, c - 1)):
+                split.pop(cell, None)
 for c in bridges.get("courts", []):                       # the land beside a surveyed edge keeps its measured height
     zone = shapely.box(*c["area"]); x0, z0, x1, z1 = zone.buffer(7).bounds
     for r in range(int((z0 - gz0) // step), int((z1 - gz0) // step) + 2):
@@ -504,6 +533,17 @@ for kind, x, z in re.findall(r"^  \['(\w+)', (-?[\d.]+), (-?[\d.]+)", sites, re.
 for d in bridges["decks"]:
     if d["kind"] == "terrace":
         f = deck_height(d); carve(Polygon(d["rings"][0]).buffer(-.05), lambda x, z: f(x, z) - .12)
+edge = lambda s, t: (-841.3 + .97484 * s + .22293 * t, 276.8 - .22293 * s + .97484 * t)          # as in build_bridges.py
+carve(Polygon([edge(-5.5, 1.3), edge(53, 1.3), edge(53, 9), edge(-5.5, 9)]), lambda x, z: -4.99)     # the square runs level up to the steps of West Bank Plaza
+from clear_ways import KELLER_FLOOR, KELLER_RIM, KELLER_WALLS
+carve(Polygon(KELLER_RIM + KELLER_WALLS), lambda x, z: -.35)
+carve(Polygon(KELLER_FLOOR + KELLER_WALLS), lambda x, z: -.95)
+for w_ in [s for s in bridges["stairs"] if s.get("fixed") and s["w"] == 6.7]:        # the stairwell under West Bank Plaza
+    (ax, az), (bx, bz) = w_["p"]; l_ = math.dist((ax, az), (bx, bz))
+    ux, uz = (bx - ax) / l_, (bz - az) / l_
+    carve(LineString(w_["p"]).buffer(3.5, cap_style=2), lambda x, z: w_["y"][0] + (w_["y"][1] - w_["y"][0]) * min(1, max(0, ((x - ax) * ux + (z - az) * uz) / l_)) - .5)
+
+
 def beyond(s, end):
     """Unit vector leading off a flight at its first (0) or last (1) point, and that point."""
     a, b = (s["p"][1], s["p"][0]) if end == 0 else (s["p"][-2], s["p"][-1])
@@ -513,7 +553,7 @@ def beyond(s, end):
 moved = 0
 for s in bridges["stairs"]:
     l = LineString(s["p"]); rise = abs(s["y"][1] - s["y"][0])
-    if rise < .3 or l.length < .8:
+    if rise < .3 or l.length < .8 or s.get("fixed"):
         continue
     pads = []
     for end in (0, 1):
@@ -542,6 +582,11 @@ for s in bridges["stairs"]:
                     node[r, c] = float(np.clip(v, y - .1, y + .06))
         carve(pad, lambda x, z: y - .03)
     carve(l.buffer(s["w"] / 2 + .12, cap_style=2, join_style=2), lambda x, z: s["y"][0] + (s["y"][1] - s["y"][0]) * l.project(Point(x, z)) / l.length - .34)
+
+# Paving the survey lost beside a drop: the walk by Bruininks Hall, and behind the stair head at Coffman.
+shown = shapely.union_all([Polygon(d["rings"][0]).buffer(0) for d in bridges["decks"]]).buffer(-.3)
+carve(Polygon([(-335.2, 89), (-335.2, 100.4), (-328.6, 100.4), (-328.6, 89)]).difference(shown), lambda x, z: .19 - (z - 90) * .055)
+carve(shapely.box(-256, 145.4, -250.6, 149.2).difference(shown), lambda x, z: .55)
 
 # ------------------------------------------------------------------ banks under the overpasses
 # The survey sees no ground under a deck. A real one ends in an abutment wall above a flat paved slope.
@@ -653,6 +698,8 @@ def doubled(w):
 
 
 bridges["walls"] = [w for w in bridges["walls"] if not w.get("src") and not doubled(w)] + out
+bridges["portals"] = [q for q in portals if q[5] > 2.2]
+print("garage doors", len(bridges["portals"]))
 json.dump(bridges, open(ROOT + "/bridges.json", "w"), separators=(",", ":"))
 print("cells", len(split), "nodes", len(changed), "stair ends moved", moved, "terrain_walls.bin.gz %d KB" % (os.path.getsize(ROOT + "/terrain_walls.bin.gz") // 1024),
       {k: sum(w["face"] == k for w in out) for k in ("concrete", "stone", "block", "ledge")}, "railed", sum(w["rail"] for w in out))

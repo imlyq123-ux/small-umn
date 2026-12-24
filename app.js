@@ -11,6 +11,7 @@ import { createProps } from './props.js';
 import { createActors, METRO_BLUE } from './actors.js';
 import { createFoliage, createGrass } from './foliage.js';
 import { createAtmosphere, dayPhase, lampLevel } from './atmosphere.js';
+import { chooseQuality, createGovernor, guessQuality, onQualityChange, quality, setQuality } from './quality.js';
 
 // ============================================================================
 // SMALL UMN: An illustrated, live map of the University of Minnesota
@@ -54,6 +55,7 @@ let scene, renderer, camera, controls;
 let atmosphere, foliage, parkedCars, actors;
 const sceneModules = []; // { group, update?(view), setNight?(0..1), setWeather?(name) }
 let walk;
+let governor, placeObjects;
 let buildingMeshes = [];
 let architecture;
 let buildingById = new Map();
@@ -180,6 +182,25 @@ const CAMPUS_STOPS = [
 // 2. THREE.JS ISOMETRIC SCENE & ILLUSTRATED WORLD BUILDER
 // ============================================================================
 
+/** The bar over the page while loading: each step moves it by the share of the time it usually takes. */
+const loading = {
+  el: document.getElementById('loading'), done: 0,
+  /** Name what comes next and let the page draw it; share: how far along everything is once this is finished. */
+  async step(what, share) {
+    performance.mark(what);
+    this.show(what, this.done);
+    this.next = share;
+    // In a hidden tab no frame ever comes: do not wait for one.
+    await new Promise((ok) => { requestAnimationFrame(() => setTimeout(ok)); setTimeout(ok, 60); });
+    atmosphere?.warmup.pump();
+    this.show(what, this.done); this.from = this.done; this.done = share;
+  },
+  /** Progress inside a step that can count: 0..1. */
+  part(f) { this.el.style.setProperty('--done', (this.from + (this.next - this.from) * f).toFixed(3)); },
+  show(what, done) { this.el.querySelector('span').textContent = what; this.el.style.setProperty('--done', done); },
+  finish() { this.end = performance.now(); this.el.classList.add('gone'); setTimeout(() => this.el.remove(), 700); }
+};
+
 async function initApp() {
   scene = new THREE.Scene();
 
@@ -210,9 +231,14 @@ async function initApp() {
     antialias: new URLSearchParams(location.search).get('post') === 'off', // the finishing passes have their own
     powerPreference: 'high-performance'
   });
+  renderer.debug.checkShaderErrors = false; // asking stalls; warm() looks once, at the end, when debugging
   renderer.setSize(window.innerWidth, window.innerHeight);
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  setQuality(guessQuality(renderer)); // before any module is built
+  governor = createGovernor();
+  renderer.setPixelRatio(devicePixels());
+  onQualityChange(() => { drawnScale = governor.scale; renderer.setPixelRatio(devicePixels()); showQuality(); });
   mapEl.appendChild(renderer.domElement);
+  renderer.domElement.addEventListener('webglcontextlost', startOver);
 
   controls = new MapControls(camera, renderer.domElement);
   controls.enableDamping = true;
@@ -222,53 +248,78 @@ async function initApp() {
   controls.maxZoom = 6.0;
   controls.enableRotate = false; // True fixed isometric projection like Small SF (rotate in 90° steps)
 
-  atmosphere = createAtmosphere(scene, renderer);
+  const still = [], moving = [];
+  atmosphere = createAtmosphere(scene, renderer, () => ({ still, moving }));
 
+  await loading.step('Fetching the campus', 0.12);
   const load = (url) => fetch(url).then((res) => res.json());
-  const [campus, streets, bridges] = await Promise.all([load('./campus_data.json'), load('./street_surfaces.json'), load('./bridges.json'), loadTerrain()]);
-  foliage = await createFoliage(renderer);
+  const [campus, streets, bridges] = await Promise.all([load('./campus_data.json'), Streets.loadStreets(), load('./bridges.json'), loadTerrain()]);
   STATE.data = campus;
   // Skyways that OpenStreetMap lists as buildings are drawn by bridges.js.
   campus.buildings = campus.buildings.filter((b) => !Bridges.SKYWAY_BUILDINGS?.has(b.id));
-
   const initTarget = new THREE.Vector3(initX, topFloorAt(initX, initZ), initZ);
   placeMapCamera(initTarget);
+  atmosphere.set(STATE.timeHours, STATE.weather); // so that shaders can already compile for the right light
 
+  /** Adds a finished part of the scene and has its shaders compiled while the next one is built. */
+  const join = (m, rank) => { sceneModules.push(m); scene.add(m.group); atmosphere.warmup.prepare(m.group, rank); return m; }; // rank: order of drawing
+  await loading.step('Planting the trees', 0.2);
+  foliage = await createFoliage(renderer);
   // Bridges first: they register the decks that other modules stand things on.
-  sceneModules.push(Bridges.createBridges(campus), createProps(campus));
+  await loading.step('Building the bridges', 0.28);
+  join(Bridges.createBridges(campus), 4);
+  join(createProps(campus), 5);
   addStairs(bridges);
   atmosphere.survey(campus, bridges);
   initBuildingOcclusionIndex(campus.buildings);
-  sceneModules.push(Streets.createStreets(streets, campus));
-  parkedCars = Streets.createParkedCars(streets);
-  sceneModules.push(parkedCars);
-  const shops = lightShops(buildIllustratedBuildings(campus).shopLights ?? []);
+  await loading.step('Paving the streets', 0.38);
+  join(Streets.createStreets(streets, campus), 9);
+  parkedCars = join(Streets.createParkedCars(streets), 2);
+  await loading.step('Raising the buildings', 0.68);
+  const shops = lightShops(join(buildIllustratedBuildings(campus), 3).shopLights ?? []);
+  await loading.step('Lighting the lamps', 0.72);
   addLamps([...shops, ...lightDoors(campus, groundAt, shops), ...lightWindows(campus, groundAt, shops), ...lightLandmarks(bridges, topFloorAt, groundAt)]);
-  actors = createActors(campus, STATE.layers, CAMPUS_STOPS);
+  await loading.step('Waking the city', 0.8);
+  join(foliage, 6); join(createGrass(), 7);
+  actors = join(createActors(campus, STATE.layers, CAMPUS_STOPS), 1);
   fleet = actors.fleet;
   document.getElementById('status-cars').textContent = `${actors.cars.length} street vehicles`;
-  sceneModules.push(foliage, createGrass(), actors);
-  for (const m of sceneModules) scene.add(m.group);
+  for (const m of sceneModules) (m === actors ? moving : still).push(m.group);
+  holdStill(still, moving);
 
   buildMinimapOverview(campus);
   setupUI();
   setupWalk(bridges);
   updateSkyAndAtmosphere();
 
-  if (qs.has('debug')) window.umn = { STATE, scene, renderer, actors, walk, atmosphere, foliage, THREE, map: (x, z, zoom) => { walk.stop(); camera.zoom = zoom; camera.updateProjectionMatrix(); placeMapCamera(new THREE.Vector3(x, topFloorAt(x, z), z)); } };
+  const spot = qs.get('walk')?.split(',').map(Number), walkFirst = spot?.length >= 2 && spot.every(isFinite);
+  if (walkFirst) { walk.start(...spot); walk.update(0.016, performance.now()); }
+  await firstView();
 
-  await atmosphere.warm(walk.camera);
+  if (qs.has('debug')) window.umn = { quality, setQuality, governor, STATE, scene, renderer, actors, walk, atmosphere, foliage, THREE, map: (x, z, zoom) => { walk.stop(); camera.zoom = zoom; camera.updateProjectionMatrix(); placeMapCamera(new THREE.Vector3(x, topFloorAt(x, z), z)); } };
 
   // Play Small SF's signature parting clouds intro animation!
-  const spot = qs.get('walk')?.split(',').map(Number);
-  if (spot?.length >= 2 && spot.every(isFinite)) {
-    walk.start(...spot);
-  } else if (!qs.has('nointro')) {
+  if (!walkFirst && !qs.has('nointro')) {
     playCloudFlyInIntro(initTarget, initZoom);
   }
 
   window.addEventListener('resize', onResize);
   requestAnimationFrame(tick);
+  loading.finish();
+}
+
+/** Gets everything the first picture needs on to the graphics card, behind the curtain. */
+async function firstView() {
+  await loading.step('Sketching the ground', 0.84);
+  await Promise.race([Promise.all(sceneModules.map((m) => m.ready)), new Promise((ok) => { setTimeout(ok, 4000); })]);
+  const view = walk.active ? walkView(0.016, performance.now()) : mapView.read(0.016, performance.now());
+  updateScene(view);
+  await loading.step('Mixing the colours', 0.96);
+  await atmosphere.warmup.visible((f) => loading.part(f));
+  await loading.step('Drawing the shadows', 1);
+  atmosphere.finishWarming(new URLSearchParams(location.search).has('debug'));
+  atmosphere.render(view, governor.scale);
+  await new Promise((ok) => { setTimeout(ok); });
 }
 
 // ============================================================================
@@ -288,6 +339,7 @@ function placeMapCamera(target) {
 // ============================================================================
 
 function buildIllustratedBuildings(data) {
+  Buildings.learnWays(data.roads);
   const buildings = Buildings.createBuildings(data.buildings);
   for (const mesh of buildings.picks) {
     mesh.updateMatrixWorld(true);
@@ -298,7 +350,6 @@ function buildIllustratedBuildings(data) {
       if (b.isLandmark) createPaperLandmarkPin(b);
     }
   }
-  sceneModules.push(buildings);
   architecture = buildings;
   return buildings;
 }
@@ -1198,8 +1249,7 @@ function setupUI() {
         const pick = pool[Math.floor(Math.random() * pool.length)] || landmarks[0];
         if (pick) openBuildingCard(pick, true);
       } else if (act === 'share') {
-        const query = walk.active ? `?walk=${walk.position.x.toFixed(1)},${walk.position.z.toFixed(1)},${walk.yaw.toFixed(2)},${walk.position.y.toFixed(1)}` :
-          `?at=${Math.round(mapView.eye.x)},${Math.round(mapView.eye.z)},${camera.zoom.toFixed(2)}`;
+        const query = hereQuery();
         navigator.clipboard?.writeText(`${location.origin}${location.pathname}${query}`).catch(() => {});
         history.replaceState(null, '', query);
         const toast = document.getElementById('toast');
@@ -1241,6 +1291,11 @@ function setupUI() {
       updateSkyAndAtmosphere();
     });
   });
+
+  document.querySelectorAll('#quality-links button').forEach((btn) => {
+    btn.addEventListener('click', () => { chooseQuality(btn.dataset.quality, renderer); showQuality(); });
+  });
+  showQuality();
 
   // Top Right Square Buttons (.sq)
   document.querySelectorAll('#sq button[data-act]').forEach((btn) => {
@@ -1363,7 +1418,7 @@ function setupWalk(bridges) {
     bridges,
     pickMeshes: buildingMeshes,
     trunkAt: foliage.trunkAt,
-    ...createObstacles({ parkedCars, actors, built: [sceneModules[0].group, sceneModules[1].group, architecture.group] }),
+    ...createObstacles({ parkedCars, actors, data: STATE.data, built: [sceneModules[0].group, sceneModules[1].group, architecture.group] }),
     onBuilding: (b) => openBuildingCard(b),
     onStart: () => {
       STATE.followTarget = STATE.cameraAnim = null;
@@ -1407,6 +1462,7 @@ function setupWalk(bridges) {
     ring.visible = overMap(e) && !!aim(e);
     ring.position.copy(hit).y += 0.2;
     ring.scale.setScalar(Math.max(2.5, 9 / camera.zoom));
+    ring.updateMatrixWorld();
   };
   const finish = () => {
     state = null;
@@ -1462,38 +1518,26 @@ function setupWalk(bridges) {
 
 let lastTime = performance.now();
 
-// Trade sharpness for smoothness: lower the render resolution while frames run slow, and restore
-// it once there is headroom. ?quality=full turns this off.
-const fixedQuality = new URLSearchParams(location.search).get('quality') === 'full';
-const governor = { scale: 1, total: 0, frames: 0, since: 0, start: 0, good: 0, patience: 3, raised: -Infinity };
-function governResolution(ms, now) {
-  governor.start ||= now;
-  if (fixedQuality || document.hidden || ms > 1500 || now - governor.start < 5000) return; // loading always stutters
-  governor.total += Math.min(ms, 250);
-  governor.frames++;
-  if (now - governor.since < 1200 || governor.frames < 4) return;
-  const mean = governor.total / governor.frames;
-  Object.assign(governor, { total: 0, frames: 0, since: now });
-  let next = governor.scale;
-  if (mean > 27) {
-    next = Math.max(0.6, governor.scale - 0.15);
-    // A size that failed soon after it was tried again has to wait longer for its next chance.
-    if (now - governor.raised < 8000) governor.patience = Math.min(48, governor.patience * 2);
-    governor.good = 0;
-  } else if (mean < 19 && governor.scale < 1 && ++governor.good >= governor.patience) { // 60 Hz screens never report less than 16.7
-    next = Math.min(1, governor.scale + 0.1);
-    governor.good = 0;
-    governor.raised = now;
-  }
-  if (Math.abs(next - governor.scale) < 0.01) return;
-  governor.scale = next;
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2) * next);
+const devicePixels = () => Math.min(window.devicePixelRatio || 1, quality.pixelRatio);
+let drawnScale = 1;
+/** Follows the governor (quality.js): fewer pixels while frames run slow, more once there is headroom. */
+function followGovernor(ms, now) {
+  governor.frame(ms, now);
+  if (Math.abs(governor.scale - drawnScale) < 0.01) return;
+  drawnScale = governor.scale;
+  showQuality();
+}
+/** The level and render size in use, below the choices in the Sky panel. */
+function showQuality() {
+  const now = document.getElementById('quality-now');
+  now.textContent = `Now drawing at ${quality.level} quality${governor.scale < 0.99 ? `, ${Math.round(governor.scale * 100)}% resolution` : ''}${quality.pinned ? '' : ' (chosen automatically)'}`;
+  document.querySelectorAll('#quality-links button').forEach((b) => b.classList.toggle('active', b.dataset.quality === (quality.pinned ? quality.level : 'auto')));
 }
 
 function tick(now) {
   requestAnimationFrame(tick);
   const dt = Math.min(0.05, (now - lastTime) / 1000);
-  if (now > lastTime) governResolution(now - lastTime, now);
+  if (now > lastTime) followGovernor(now - lastTime, now);
   lastTime = now;
 
   if (STATE.cameraAnim) {
@@ -1510,11 +1554,9 @@ function tick(now) {
   if (Streets.groundUniforms) Streets.groundUniforms.uTime.value = now / 1000;
   if (walk.active) {
     walk.update(dt, now);
-    const fov = THREE.MathUtils.degToRad(walk.camera.fov);
-    // pxPerMetre is measured one metre away
-    const view = { mode: 'walk', eye: walk.position, camera: walk.camera, pxPerMetre: window.innerHeight / 2 / Math.tan(fov / 2), dt, now };
+    const view = walkView(dt, now);
     updateScene(view);
-    atmosphere.render(view);
+    atmosphere.render(view, governor.scale);
     drawWeatherOverlay(dt);
     updateMinimapViewportBox();
     return;
@@ -1528,13 +1570,48 @@ function tick(now) {
 
   controls.update();
   updateScene(mapView.read(dt, now));
-  atmosphere.render(mapView);
+  atmosphere.render(mapView, governor.scale);
+  if (now - loading.end > 2500) atmosphere.warmup.rest(now);
 
   drawOverlayFrame(mapView.pxPerMetre);
   drawWeatherOverlay(dt);
   updatePaperPins();
   updateMinimapViewportBox();
 }
+
+/** The address of this very view. */
+const hereQuery = () => (walk.active ? `?walk=${walk.position.x.toFixed(1)},${walk.position.z.toFixed(1)},${walk.yaw.toFixed(2)},${walk.position.y.toFixed(1)}` :
+  `?at=${Math.round(mapView.eye.x)},${Math.round(mapView.eye.z)},${camera.zoom.toFixed(2)}`);
+
+/** The graphics card dropped the page, mostly for want of memory: come back to the same place, one level lower. */
+function startOver() {
+  const tries = Number(sessionStorage.getItem('umn-lost') ?? 0);
+  if (!walk || tries > 2) return;
+  sessionStorage.setItem('umn-lost', tries + 1);
+  setTimeout(() => { location.href = `${location.pathname}${hereQuery()}&quality=${quality.level === 'high' ? 'medium' : 'low'}`; }, 300);
+}
+
+/** What the walker sees; pxPerMetre is measured one metre away. */
+const walkView = (dt, now) => ({ mode: 'walk', eye: walk.position, camera: walk.camera, pxPerMetre: window.innerHeight / 2 / Math.tan(THREE.MathUtils.degToRad(walk.camera.fov) / 2), dt, now });
+
+/**
+ * Almost nothing here ever moves as an object, so three need not work out thousands of places again each
+ * frame: only what moves, what a module has just added, and one of the other groups in turn, in case.
+ */
+function holdStill(still, moving) {
+  scene.updateMatrixWorld(true);
+  scene.matrixWorldAutoUpdate = false;
+  const added = [], { add } = THREE.Object3D.prototype;
+  let turn = 0;
+  THREE.Object3D.prototype.add = function (...list) { if (list.length === 1) added.push(list[0]); return add.apply(this, list); };
+  placeObjects = () => {
+    for (const o of added) if (o.parent) { o.updateMatrixWorld(true); atmosphere.warmup.introduce(o, atmosphere.shadowsChanged); }
+    added.length = 0;
+    for (const g of moving) g.updateMatrixWorld();
+    still[(turn = (turn + 1) % still.length)].updateMatrixWorld();
+  };
+}
+
 
 /** What the overhead camera shows; eye is the land at the middle of the screen. */
 const mapView = {
@@ -1566,6 +1643,7 @@ function shineHeadlights(eye) {
 }
 
 function updateScene(view) {
+  view.drawnRatio = devicePixels() * governor.scale; // pixels drawn per CSS pixel
   const walking = view.mode === 'walk';
   view.sunDir = atmosphere.lightDir;
   for (const m of sceneModules) if (m.update?.(view)) atmosphere.shadowsChanged();
@@ -1573,6 +1651,7 @@ function updateScene(view) {
   atmosphere.update(view);
   // Older module interfaces
   parkedCars?.setNear?.(walking || view.pxPerMetre > 4.5);
+  placeObjects();
 }
 
 function onResize() {
@@ -1583,6 +1662,7 @@ function onResize() {
   camera.bottom = -FRUSTUM_SIZE / 2;
   camera.updateProjectionMatrix();
   walk.resize();
+  renderer.setPixelRatio(devicePixels()); // the window may have moved to another screen
   renderer.setSize(window.innerWidth, window.innerHeight);
 }
 

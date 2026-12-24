@@ -137,7 +137,7 @@ export function williams(batch, b, ctx, group) {
       if (core) {
         for (const k of [-0.25, 0.25]) {
           const t = l * (0.5 + k), v = vs[i] + (vs[i + 1] - vs[i]) * (s(t) / l), top = inner(v);
-          batch.slab(f, t - 0.68, t + 0.68, 10.2, top, 0, 0.05, '#3a4245', MAT.glass); batch.slab(f, t - 0.85, t + 0.85, 9.95, 10.2, 0, 0.18, STONE);
+          batch.slab(f, t - 0.68, t + 0.68, 10.2, top, 0, 0.05, '#3a4245', MAT.louvre); batch.slab(f, t - 0.85, t + 0.85, 9.95, 10.2, 0, 0.18, STONE);
           for (const e of [-0.78, 0.78]) batch.slab(f, t + e - 0.1, t + e + 0.1, 10.2, top, 0, 0.14, shade(BRICK, 0.92), MAT.oldbrick);
           batch.slab(f, t - 0.68, t + 0.68, 5.9, 8.1, 0, 0.05, GLASS, MAT.glass); batch.slab(f, t - 0.8, t + 0.8, 5.7, 5.9, 0, 0.14, STONE);
           batch.detail(() => { for (let y = 10.3; y < top; y += 0.3) batch.slab(f, t - 0.66, t + 0.66, y, y + 0.09, 0.05, 0.11, '#4d5558', MAT.metal); for (const e of [-0.22, 0.22]) batch.slab(f, t + e - 0.03, t + e + 0.03, 5.9, 8.1, 0.05, 0.1, IRON, MAT.paint); });
@@ -146,7 +146,7 @@ export function williams(batch, b, ctx, group) {
         // Glazed doors all along the centre, below a maroon canopy.
         batch.slab(f, 0.25, l - 0.25, y0 - 0.2, 3.6, 0, 0.06, GLASS, MAT.glass); batch.slab(f, -0.1, l + 0.1, 3.65, 4.2, 0, 2.6, MAROON, MAT.paint); batch.slab(f, -0.1, l + 0.1, 3.58, 3.65, 0, 2.5, '#d8d4c8', MAT.paint);
         batch.detail(() => { for (const k of [0.27, 0.73]) doorLeaves(batch, f, l * k, y0, 1.9, 2.3, 0.1, '#33383a', { transom: 0, glazed: 0.86, mat: MAT.metal }); batch.slab(f, 0.25, l - 0.25, 2.75, 2.85, 0.06, 0.14, IRON, MAT.paint); });
-      } else batch.detail(() => { const t = l / 2; batch.slab(f, t - 0.6, t + 0.6, 10.2, 14, 0, 0.05, '#3a4245', MAT.glass); batch.slab(f, t - 0.75, t + 0.75, 9.95, 10.2, 0, 0.16, STONE); batch.slab(f, t - 0.6, t + 0.6, 5.9, 8.1, 0, 0.05, GLASS, MAT.glass); batch.slab(f, t - 0.75, t + 0.75, 5.7, 5.9, 0, 0.14, STONE); });
+      } else batch.detail(() => { const t = l / 2; batch.slab(f, t - 0.6, t + 0.6, 10.2, 14, 0, 0.05, '#3a4245', MAT.louvre); batch.slab(f, t - 0.75, t + 0.75, 9.95, 10.2, 0, 0.16, STONE); batch.slab(f, t - 0.6, t + 0.6, 5.9, 8.1, 0, 0.05, GLASS, MAT.glass); batch.slab(f, t - 0.75, t + 0.75, 5.7, 5.9, 0, 0.14, STONE); });
       if (i === 4) sign(group, f, l / 2, batch.y + 21.9, 0.55, 11, 'WILLIAMS ARENA', '#d9d2c2', { bold: true });
     }
   }

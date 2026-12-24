@@ -243,15 +243,21 @@ def upper_y(X, Z):
     """The upper deck, leaving out what the walkway's roof hides."""
     v = by_top(-4.6, -.2)(X, Z)
     along_, across = (X - A[0]) * u[0] + (Z - A[1]) * u[1], (X - A[0]) * n[0] + (Z - A[1]) * n[1]
-    v[(along_ > 8) & (along_ < 417) & (abs(across) < 7)] = np.nan
+    v[(along_ > .5) & (along_ < 416) & (abs(across) < 7)] = np.nan
     return v
 
 
 wash_east = mask_poly(-374, 14, -326, 128, -2.5, -.3, 1.0)
-upper = unary_union([P(139902429), P(708074326), wash_east.buffer(.3)]).buffer(.4).buffer(-.4)
+# South edge of West Bank Plaza: s runs east along it, t south from it. Measured in the point cloud: the paving
+# goes on to t = 1.75, then steps between cheek walls lead down to the lower square, a metre below, with two
+# ramps and the stairwell of the underpass among them.
+edge = lambda s, t: (round(-841.3 + .97484 * s + .22293 * t, 2), round(276.8 - .22293 * s + .97484 * t, 2))
+quad = lambda s0, t0, s1, t1: Polygon([edge(s0, t0), edge(s1, t0), edge(s1, t1), edge(s0, t1)])
+upper = unary_union([P(139902429), P(708074326), wash_east.buffer(.3), quad(.1, -1, 52.6, 1.75)]).buffer(.4).buffer(-.4)
+upper = upper.difference(quad(16.8, .4, 24, 3))
 add("Washington Avenue Bridge", "wash", upper, 3, upper_y, 9, use="walk")
 # Starts and ends a little inside the banks, where road and land are level, so routes step onto it.
-low_ring = [A + u * 7 + n * -11.4, A + u * 330 + n * -11.4, A + u * 428 + n * -15.4, A + u * 428 + n * 12, A + u * 7 + n * 11.4]
+low_ring = [A + u * -.9 + n * -11.4, A + u * 330 + n * -11.4, A + u * 428 + n * -15.4, A + u * 428 + n * 12, A + u * -.9 + n * 11.4]
 low = Polygon(low_ring)
 low_y = lambda s: np.interp(s, [0, 26, 80, 180, 300, 380, 429], [-9.8, -9.7, -9.45, -9.0, -8.35, -7.95, -7.4])
 add("Washington Avenue Bridge road", "washroad", low, 4, lambda X, Z: low_y((X - A[0]) * u[0] + (Z - A[1]) * u[1]), use="road")
@@ -279,11 +285,41 @@ add("Rail bridge over Como", "over", P(1540053498), 3, use="rail", fence=1.1)
 # Footbridges. The two curved ones carry the mall across Washington Avenue.
 add("Washington Avenue footbridge", "foot", L(22915331, 1.9), 2, use="walk")
 add("Washington Avenue footbridge", "foot", L(129357626, 1.8), 2, use="walk")
+# Its south end does not reach the ground: a short flight leads down to a landing, from where stairs go on to
+# the Coffman lawn and to the street. OpenStreetMap has only a stub of this; measured in the point cloud.
+d = decks[-1]["grid"]
+for k in range(len(d["h"])):    # the railings pulled the end of the deck up
+    x, z = d["x0"] + k % d["cols"] * d["step"], d["z0"] + k // d["cols"] * d["step"]
+    along = ((x + 187) * -.625 + (z - 142) * .78)
+    if along > -3 and z > 137:
+        d["h"][k] = round(100 * float(np.interp(along, [-3, 0, 3.2], [3.25, 2.6, 1.97])))
+add("Coffman footbridge landing", "terrace", Polygon([
+    (-198.3, 145.4), (-190.9, 145.4), (-189.2, 146.9), (-191.9, 150.2), (-192.1, 153.6), (-198.3, 153.6)]), 2,
+    lambda X, Z: 1.17 - .02 * (Z - 146), 9, use="walk")
+# The walled terrace north of West Bank Plaza, 4 to 5 m above the lawn; stairs wind down from its corner.
+# Outline and heights from the point cloud. corner(s, t): along the stairs, across them.
+corner = lambda s, t: (round(-797.2 + .7278 * s + .6858 * t, 2), round(214.2 - .6858 * s + .7278 * t, 2))
+terrace_ring = [(-847, 222.35), (-840.9, 222.35), (-830.87, 222.85), (-830.87, 224), (-815.8, 224), (-815.7, 222.65), (-807.55, 222.65), (-802.7, 221.5), corner(-9, 2.1), corner(2, 2.1),
+                corner(2, -.3), corner(-.9, -.3), (-800.8, 210.5), (-805.4, 206.1), (-813.7, 205.7), (-818.3, 211.1), (-827.9, 211.3), (-827.9, 203.6), (-832, 199.1),
+                (-836.5, 199), (-836.5, 195.6), (-844.3, 195.5), (-844.3, 190), (-846.4, 188.5), (-849.5, 183.5), (-851, 179.5), (-866, 180), (-868.5, 183),
+                (-840.6, 210.5)]
+add("West Bank terrace", "terrace", Polygon(terrace_ring).buffer(0).difference(unary_union([b for b in footprints if b.distance(Point(-830, 205)) < 40 and b.area > 400]).buffer(.02)),
+    3, lambda X, Z: np.full(X.shape, -3.51), 9, use="walk", parapet=1)
+add("Bruininks Hall walk", "terrace", Polygon([(-400.3, 73.8), (-400.5, 86), (-400.3, 93), (-399.5, 98.9), (-402.6, 100.2), (-402.8, 112.5), (-384, 112.5), (-384, 104), (-392, 73.8)]).difference(
+    unary_union([b for b in footprints if b.distance(Point(-390, 90)) < 8]).buffer(.02)), 2, lambda X, Z: np.full(X.shape, -6.38), 9, use="walk", parapet=2)
+add("Bruininks Hall stair head", "terrace", Polygon([(-397.7, 58.2), (-394.6, 57.6), (-394.9, 63), (-397.8, 63)]), 2, lambda X, Z: np.full(X.shape, -1.46), 9, use="walk")
+add("West Bank terrace landing", "terrace", Polygon([corner(7.1, -.4), corner(9.75, -.4), corner(9.75, 4.9), corner(7.1, 4.9)]), 2, lambda X, Z: np.full(X.shape, -6.09), 9, use="walk")
+add("West Bank Plaza ramp", "terrace", quad(36.8, 1.75, 40.5, 8.6), 2,
+    lambda X, Z: np.interp((X + 841.3) * .22293 + (Z - 276.8) * .97484, [1.75, 8.6], [-4.05, -4.98]), 9, use="walk")
+add("West Bank Plaza ramp", "terrace", Polygon([(-794, 267.6), (-791, 266.95), (-791, 290.5), (-794, 290.5)]), 2, lambda X, Z: -3.98 - .0486 * (Z - 268), 9, use="walk")
+add("West Bank underpass landing", "foot", quad(16.9, -1.4, 23.9, 1.05), 2, lambda X, Z: np.full(X.shape, -6.85), 9, use="walk")
+add("Gopher Way footbridge", "foot", LineString([(-764.55, 249.9), (-762.8, 268)]).buffer(1.9, cap_style=2), 2,
+    lambda X, Z: np.interp(Z, [250, 252, 254, 256, 258, 260, 262, 264, 266], [-3.52, -3.7, -3.94, -4.11, -4.27, -4.47, -4.66, -4.88, -4.96]), 9, use="walk")
 add("Rarig footbridge", "foot", L(29079846, 1.9), 2, use="walk")
 add("27th Avenue footbridge", "foot", L(79273985, 1.4), 2, by_top(-1.2, .8), use="walk", fence=2.4)
 add("Weisman ramp bridge", "foot", unary_union([P(1579871888), shapely.affinity.translate(P(1579871888), .75, .2)]).convex_hull,   # on to the wall it springs from
     2, by_top(-1.6, .4), use="walk")
-add("Anderson Hall promenade", "plaza", mask_poly(-800, 262, -745, 366, -5.4, -4.4, 1.2).buffer(.1), 3, by_top(-5.4, -4.4), use="walk")
+add("Anderson Hall promenade", "plaza", mask_poly(-800, 266.3, -745, 366, -5.4, -4.4, 1.2).buffer(.1), 3, by_top(-5.4, -4.4), use="walk")
 # Walled terraces: outlines traced from the height map and the aerial, floors measured.
 add("Coffman Fountain Terrace", "terrace", Polygon([
     (-241, 223.2), (-210.7, 223.2), (-210.7, 237), (-214.6, 237), (-214.6, 244.4), (-210.4, 244.4), (-210.4, 242.8), (-202.4, 242.8), (-202.4, 247),
@@ -345,6 +381,19 @@ for name, chain in (("10th Avenue Bridge", (22911119,)), ("I-35W Saint Anthony F
     else:
         way = [(-905, -720), (-945, -590), (-1050, -289)]
     d["axis"] = centreline(poly, way)
+    if d["kind"] == "arch":       # parapets and lamp posts left bumps along both sidewalks: the deck is as level across as its middle
+        g, mid = d["grid"], np.array(d["axis"])
+        s_ = np.r_[0, np.cumsum(np.hypot(*np.diff(mid[:, :2], axis=0).T))]
+        line = LineString(mid[:, :2])
+        gx, gz_ = np.meshgrid(g["x0"] + np.arange(g["cols"]) * g["step"], g["z0"] + np.arange(g["rows"]) * g["step"])
+        pts_ = shapely.points(gx.ravel(), gz_.ravel()); at_, off = shapely.line_locate_point(line, pts_), shapely.distance(line, pts_)
+        h_ = np.array(g["h"], float); core = off < 4.5
+        grade = np.array([np.median(h_[core & (abs(at_ - v) < 6)]) if (core & (abs(at_ - v) < 6)).any() else np.nan for v in s_])
+        ok = np.isfinite(grade); grade = nd.gaussian_filter1d(np.interp(s_, s_[ok], grade[ok]), 1.5)
+        near_ = (off < 18) & (at_ > 1) & (at_ < line.length - 1)
+        ease = np.clip(np.minimum(at_, line.length - at_) / 12, 0, 1)
+        d["grid"]["h"] = np.where(near_, h_ + (np.interp(at_, s_, grade) - h_) * ease, h_).round().astype(int).tolist()
+        print("levelled", d["name"], "moved p50 %.0f p99 %.0f cm" % tuple(np.percentile(abs(np.interp(at_, s_, grade) - h_)[near_], [50, 99])))
 
 
 def spans(d, axis, spacing):
@@ -425,6 +474,7 @@ SKY = [
     ("Kolthoff–Smith link", -301.5, 63.6, -301.5, 86.6, -9, 9, 0, 0, 21.8, 21.8, 5, "brick"),
     ("Mayo–Phillips-Wangensteen skyway", 30.5, 291, 51, 291, -1.4, 3.9, 7.2, 7.2, 12.2, 12.2, 1, "barrel"),
     ("Phillips-Wangensteen–HSEC link", 113, 289, 125.2, 289, -6.4, 8.3, 4.6, 4.6, 13.2, 13.2, 2, "glass"),
+    ("Mechanical Engineering–Keller link", -26.6, -15.4, -26.7, -9, -1.6, 1.6, 5.5, 5.5, 9.7, 9.7, 1, "glass"),
     ("Mechanical Engineering–Lind link", -82, -20.6, -82, -2.6, -6, 6, 5.9, 5.9, 14.1, 14.1, 2, "brick"),
     ("Akerman–Shepherd skyway", 12, -105, 12, -88.3, -4, 3.1, 4.5, 4.5, 9.1, 9.1, 1, "metal"),
     ("Cooke Hall–Recreation Center skyway", 186.6, -133.2, 196.6, -127.6, -2.2, .6, 7.2, 7.2, 11, 11, 1, "steel"),
@@ -450,7 +500,7 @@ SKY = [
     ("Church Street skyway", -114, 348.2, -79.5, 350.2, -1.4, 2.2, 6.4, 6.4, 10.4, 10.4, 1, "metal"),
 ]
 # Columns seen in the sections, as metres from the start.
-POSTS = {"Washington Avenue Ramp skyway": [3, 34.5], "Hasselmo Hall–Jackson Hall skyway": [20], "West Bank Skyway": [3, 38],
+POSTS = {"Washington Avenue Ramp skyway": [3, 34.5], "Hasselmo Hall–Jackson Hall skyway": [20], "West Bank Skyway": [3, 36.5],
          "Memorial–Anderson Music skyway": [4.5, 38], "Hagfors–Lindell skyway": [10, 45], "Fairview skyway": [9, 50], "Translational Research link": [40],
          "Fairview east skyway": [17], "Church Street skyway": [11, 24], "Wallin–Microbiology skyway": [19]}
 skyways = []
@@ -581,9 +631,13 @@ def level(x, z, other=None):
 
 
 # Flights whose extent the raw returns show better than the map does: way → line, heights, width.
-SURVEYED = {29146070: ([(-254.6, -101.35), (-254.6, -106.0)], (.94, 2.69), 5.4), 29146276: ([(-197.05, -101.35), (-197.05, -106.0)], (.93, 2.66), 5.4)}
+SURVEYED = {129357623: ([(-188.75, 144.25), (-190.55, 146.55)], (1.97, 1.2), 3.4), 140349852: ([(-198.25, 147.1), (-205, 147.1)], (1.14, -1.76), 3.4),
+            29146070: ([(-254.6, -101.35), (-254.6, -106.0)], (.94, 2.69), 5.4), 29146276: ([(-197.05, -101.35), (-197.05, -106.0)], (.93, 2.66), 5.4)}
+MEASURED = {997518631, 133145547, 133145549, 139902409, 1579871895, 139902414, 139902418, 164659307, 1425384956, 1425384957}      # West Bank Plaza, below
 stairs = []
 for i, e in ways.items():
+    if i in MEASURED:
+        continue
     t = e.get("tags", {})
     if t.get("highway") != "steps" or t.get("indoor") == "yes" or t.get("tunnel") == "yes" or t.get("location") == "underground":
         continue
@@ -621,6 +675,21 @@ for i, e in ways.items():
         q, (a, b), w = SURVEYED[i]
     stairs.append({"p": [[round(v, 2) for v in c] for c in q], "y": [round(a, 2), round(b, 2)], "w": round(w, 1), "n": count,
                    "rail": 0 if t.get("handrail") == "no" else 1, "up": {"up": 1, "down": -1}.get(t.get("incline"), 0)})
+stairs.append({"p": [[-195.2, 153.5], [-195.2, 156.1]], "y": [1.02, .2], "w": 5.6, "n": 0, "rail": 1, "up": 0})   # landing to the Coffman lawn, not in OpenStreetMap
+flight = lambda a, b, ya, yb, w, rail=1, **o: stairs.append({"p": [list(a), list(b)], "y": [ya, yb], "w": w, "n": 0, "rail": rail, "up": 0, **o})
+for s0, s1, k in ((.9, 15.9, 5), (24.7, 36.7, 4), (40.6, 47.3, 2), (50.2, 52.6, 1)):
+    for i in range(k):
+        p = (s1 - s0) / k; s = s0 + p * (i + .5)
+        flight(edge(s, 1.75), edge(s, 5), -4.06, -4.97, round(p - .24, 2), int(i % 2 == 0 or i == k - 1), fixed=1)
+flight((-396.55, 62.8), (-398.95, 73.9), -1.46, -6.38, 2.2, solid=1, fixed=1)          # down to the walk beside Bruininks Hall
+flight(edge(20.4, 5.1), edge(20.4, 1.05), -5.0, -6.85, 6.7, fixed=1)
+flight(edge(23.9, -.35), edge(29.2, -.35), -6.85, -9.8, 1.8, fixed=1)
+flight(edge(16.9, -.35), edge(11.6, -.35), -6.85, -9.8, 1.8, fixed=1)
+flight(corner(2, .75), corner(7.3, .75), -3.51, -6.09, 1.9, solid=1, fixed=1)
+flight(corner(7.15, 3.55), corner(2.2, 3.55), -6.09, -8.5, 2, solid=1, fixed=1)
+for t in stairs:                                          # a flight up to a terrace is built against it, with nothing to see beneath
+    if any(d["kind"] == "terrace" and q.distance(Point(p)) < 1 for q, d in all_decks for p in (t["p"][0], t["p"][-1])):
+        t["solid"] = 1
 stairs = [t for t in stairs if .28 < abs(t["y"][1] - t["y"][0]) < 1.1 * sum(math.dist(p, q) for p, q in zip(t["p"], t["p"][1:])) + .4]
 for t in sorted(stairs, key=lambda t: -t["n"])[:14]:
     print("  steps", t["n"], "rise", round(abs(t["y"][1] - t["y"][0]), 1), "w", t["w"], "at", [round(v) for v in t["p"][0]])
@@ -655,6 +724,18 @@ def fence_run(q, line, t, kind):
     walls.append({"look": look, "h": round(h, 2), "stone": 1 if t.get("material") == "stone" else 0, "p": rows})
 
 
+def openings(line):
+    """A gate wherever a mapped way crosses a fence."""
+    out = [Point()]
+    for i in way_tree.query(line, "intersects"):
+        r = way_rows[i]; half = 1.5 if r["category"] == "path" else 3
+        out += [q.centroid.buffer(half) for q in shapely.get_parts(way_lines[i].intersection(line)) if q.length < 3]
+    return unary_union(out)
+
+
+way_rows = [r for r in campus["roads"] if not r["bridge"] and len(r["points"]) > 1]
+way_lines = [LineString(r["points"]) for r in way_rows]
+way_tree = shapely.STRtree(way_lines)
 for e in furn:
     t = e.get("tags", {})
     kind = t.get("barrier")
@@ -665,7 +746,7 @@ for e in furn:
         continue
     line = LineString(q)
     # Decks have their own railings, and nothing stands in the river.
-    for part in shapely.get_parts(line.difference(no_fence)):
+    for part in shapely.get_parts(line.difference(unary_union([no_fence, openings(line)]))):
         if part.length > 1.5:
             fence_run(list(part.coords), part, t, kind)
 print("walls", len(walls))
@@ -737,13 +818,22 @@ def northrop_edge():
     return {"name": "Northrop plaza edge", "area": [-251.2, -112.7, -199.8, -96.6], "slabs": slabs, "rails": rails, "stops": stops, "paths": paths}
 
 
+for s in (16.8, 24):                                      # sides of the stairwell; terrain.json "faces" draws them
+    walls.append({"look": "none", "h": 1, "stone": 0, "p": [[*edge(s, 1), -7, -4.5], [*edge(s, 5.2), -7, -4.5]]})
+from clear_ways import KELLER_FLOOR, KELLER_RIM
+for line, lo, hi, rail in ((KELLER_RIM, -.35, .52, 1), (KELLER_FLOOR, -.95, -.35, 0)):     # the sunken garden beside Keller Hall; higher ground on the left
+    walls.append({"look": "retaining", "src": 1, "face": "concrete", "h": .12, "rail": rail, "under": 0, "p": [[x, z, lo, hi] for x, z in line[::-1]]})
 courts = [northrop_edge()]
+courts[0]["paths"].append([-804.2, 224.4, -800.6, 222.4])     # runs along the foot of the West Bank terrace, not over it
 walls = [w for w in walls if not any(c["area"][0] < q[0] < c["area"][2] and c["area"][1] < q[1] < c["area"][3] for c in courts for q in w["p"])]
 for c in courts:                                          # only stops walkers; bridges.js draws the slabs
     walls += [{"look": "none", "h": 0, "stone": 0, "p": [[*a, lo, hi], [*b, lo, hi]]} for a, b, lo, hi in c["stops"]]
 
-out = {"courts": courts, "towers": towers, "lrt": {"tracks": [resample(east, 6), resample(west, 6)], "masts": mast_rows, "platforms": platforms, "canopies": canopies},
-       "stairs": stairs, "walls": walls, "decks": decks, "skyways": skyways, "wash": {"a": A.tolist(), "b": B.tolist(), "len": round(WL, 2)}}
+# The roof over both doors of the East River Road Garage, measured.
+sheds = [{"r": [-195.6, 317, -182.3, 341.2], "y": [-15.6, -14.3], "ground": -19.6}]
+
+out = {"sheds": sheds, "courts": courts, "towers": towers, "lrt": {"tracks": [resample(east, 6), resample(west, 6)], "masts": mast_rows, "platforms": platforms, "canopies": canopies},
+       "stairs": stairs, "walls": walls, "decks": decks, "skyways": skyways, "wash": {"a": A.tolist(), "b": B.tolist(), "len": round(WL, 2), "roof": [1.9, 413.9, 84]}}
 with open(ROOT + "/bridges.json", "w") as f:
     json.dump(out, f, separators=(",", ":"))
 print(os.path.getsize(ROOT + "/bridges.json") // 1024, "KB")

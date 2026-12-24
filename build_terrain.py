@@ -45,11 +45,24 @@ for r in data["roads"]:
 trench &= (X > -845) & (X < -780)
 # South side of the trench: one straight retaining wall from the parking ramp to Willey Hall, the plaza
 # level behind it. streets.js draws the wall; the 2 m grid step hides behind its face.
-WALL = np.array([[-847, 281.0], [-787.5, 270.8]])
+WALL = np.array([[-846.39, 281.45], [-787.9, 268.07]])
 south = (Z - WALL[0][1]) - (X - WALL[0][0]) * (WALL[1][1] - WALL[0][1]) / (WALL[1][0] - WALL[0][0])
 trench |= (X > -847) & (X < -787) & (south < -.5) & (Z > 240)
 earth = np.where(trench, ZREF - 9.8, earth)
 known |= trench
+# The walled terrace north of the plaza is a deck in bridges.json; the lawn below runs level up to its walls.
+TERRACE = Polygon([(-842, 224), (-815.8, 224.5), (-807, 223), (-802, 223), (-792.5, 214.5), (-787, 210), (-791, 206.5), (-797, 212.6), (-805, 205.2), (-814, 204.8), (-818.6, 210.2),
+                   (-827.4, 210.4), (-827.4, 203.5), (-842, 203.5)])
+raised = shapely.contains_xy(TERRACE, X, Z)
+low_ = known & ~raised & (earth < ZREF - 6) & shapely.contains_xy(TERRACE.buffer(14), X, Z)
+fill = nd.distance_transform_edt(~low_, return_distances=False, return_indices=True)
+plane = earth[tuple(fill)]
+earth = np.where(raised, nd.gaussian_filter(np.where(np.isfinite(plane), plane, ZREF - 8), 2), earth)
+known |= raised
+# Below the roof in front of the East River Road Garage: the forecourt runs level up to the wall in the hillside.
+garage = (X > -195.4) & (X < -181) & (Z > 314) & (Z < 342)
+earth = np.where(garage, ZREF - 19.62, earth)
+known |= garage
 # Streets under rail bridges: the scan mixes embankment into the street, so run straight through.
 for name, cx, cz, reach in (("15th Avenue", 124, -1053, 22),):
     for r in data["roads"]:
@@ -103,7 +116,11 @@ def local_plane(v, ok, sigma, rounds=5, tol=.12):
 # --- Under overpasses -----------------------------------------------------------------------------
 # The scan sees nothing below a deck. The floor there continues the ground on either side; from each
 # abutment a paved bank falls to it at a steady 1 : 1.6, as built.
-slopes, faces = [], [[*map(float, WALL[0] + (-.4, -2.4)), *map(float, WALL[1] + (-.4, -2.4)), -9.95, -5.02]]
+slopes, faces = [], []
+edge = lambda s, t: (round(-841.3 + .97484 * s + .22293 * t, 2), round(276.8 - .22293 * s + .97484 * t, 2))     # as in build_bridges.py
+faces += [[*edge(-6, 1.05), *edge(.1, 1.05), -9.95, -5.02], [*edge(.1, 1.05), *edge(16.8, 1.05), -9.95, -4.5], [*edge(16.8, 1.05), *edge(24, 1.05), -9.95, -7.0], [*edge(24, 1.05), *edge(54, 1.05), -9.95, -4.5]]
+faces += [[*edge(s, 1.05), *edge(s, 5.2), -9.95, -3.95] for s in (16.6, 24.2)]
+FIXED = len(faces)
 if os.path.exists(ROOT + "/bridges.json"):
     with open(ROOT + "/bridges.json") as f:
         overpasses = [d for d in json.load(f)["decks"] if d["kind"] == "over"]
@@ -187,7 +204,7 @@ if os.path.exists(ROOT + "/bridges.json"):
 
     # build_walls.py draws the abutments it can fit to the girders; ours stand in only where it found none.
     built = [LineString(e["p"][:2]) for d in overpasses for e in d.get("abut") or []]
-    faces = faces[:1] + [f for f in faces[1:] if all(q.distance(LineString([f[:2], f[2:4]])) > 14 for q in built)]
+    faces = faces[:FIXED] + [f for f in faces[FIXED:] if all(q.distance(LineString([f[:2], f[2:4]])) > 14 for q in built)]
 
 near = nd.distance_transform_edt(~known, return_distances=False, return_indices=True)
 z = np.where(known, earth, earth[tuple(near)])
@@ -215,6 +232,7 @@ with open(ROOT + "/osm_raw.json") as f:
 MLON = 111319.5 * np.cos(np.radians(44.9748))
 place = lambda e: ((e["lon"] + 93.2325) * MLON, -(e["lat"] - 44.9748) * 111132.0)
 nodes = {e["id"]: place(e) for e in osm if e["type"] == "node"}
+lanes_ = set()                                            # driveways and ramps
 corridors = []                                              # line, half width kept level, smoothing, longest ramp
 for r in data["roads"]:
     if r["bridge"] or r["category"] == "path":
@@ -222,6 +240,8 @@ for r in data["roads"]:
     v = [x for side in widths.get("%d:%g,%g" % (r["way"], *r["points"][0]), []) for x in side if x]
     half = np.median(v) if len(v) > 3 else {"major": 5.6, "street": 4.6, "service": 2.6}[r["category"]]
     corridors.append((LineString(r["points"]), half + 1.4, 5, 5))
+    if r["category"] == "service":
+        lanes_.add(id(corridors[-1][0]))
 walks = []
 for e in osm:
     t = e.get("tags", {})
@@ -306,6 +326,8 @@ for line, half, smooth_s, ramp in corridors:
         continue
     i, j = i.clip(0, h - 1), j.clip(0, w0 - 1)
     v = np.where(inside & seen[i, j] & ~river[i, j], raw[i, j], np.nan)
+    tall_ = np.nanmax(np.where(np.isfinite(v), v, -1e9), 0) - np.nanmin(np.where(np.isfinite(v), v, 1e9), 0) > 2.2
+    calm = ~nd.binary_dilation(tall_, iterations=2) if id(line) in lanes_ else np.ones(len(c), bool)     # a ramp along a retaining wall: leave both levels as surveyed
     good = np.isfinite(v).sum(0) > 1
     if good.sum() < 2:                                      # nothing surveyed: keep the relaxed ground
         v, good = np.where(inside & ~river[i, j], raw[i, j], np.nan), None
@@ -315,6 +337,12 @@ for line, half, smooth_s, ramp in corridors:
     p = np.interp(st, st[good], np.nanmedian(v[:, good], 0))
     if len(p) > 9:                                          # drop short lumps, then even out the grade
         p = nd.median_filter(p, min(len(p) // 2 * 2 - 1, 7 if smooth_s < 10 else 31), mode="nearest")
+    # A driveway that ends at a garage in a wall: the ground above the door is not its next metre.
+    for at_end in (True, False) if id(line) in lanes_ and len(p) > 8 else ():
+        r_ = p[::-1] if at_end else p                       # views: r_[0] is the end
+        jumps = np.nonzero(abs(np.diff(r_[:7])) > .8)[0]
+        if len(jumps):
+            r_[:jumps[-1] + 1] = r_[jumps[-1] + 1]
     # Mirror oddly at the ends, so a sloping street keeps its slope there.
     pad = int(3 * smooth_s)
     p = nd.gaussian_filter1d(np.pad(p, pad, mode="reflect", reflect_type="odd") if len(p) > pad else np.pad(p, pad, mode="edge"), smooth_s)[pad:-pad]
@@ -336,6 +364,7 @@ for line, half, smooth_s, ramp in corridors:
     a = 1 - np.clip((across - half) / reach, 0, 1)
     a = np.where(across > half, a * room[slot][hit], a)
     a = a * a * (3 - 2 * a) * (1 - np.clip((beyond - .5) / 1.5, 0, 1))
+    a = a * calm[k]
     b = (a ** 4 + 1e-9) * (40 if smooth_s > 10 else 1)      # nothing bends a railway
     for grid_, val in ((total, b * grade), (weight, b)):
         sub = grid_[slot]
@@ -354,6 +383,64 @@ z = z + (nd.gaussian_filter(z, 1.2) - z) * np.clip(strongest * 2 - 1, 0, 1)     
 z = np.where(river, raw, z)
 moved = abs(z - raw)
 print("corridors %d, ground moved by p50/p95/p99.9 %s m" % (len(corridors), np.percentile(moved[strongest > .5], [50, 95, 99.9]).round(2)))
+
+# --- Bridge ends ----------------------------------------------------------------------------------
+# The bank under a deck must not reach out from beneath it: where a street runs on to a bridge, the ground
+# comes up level with the deck, and goes over into the street within a dozen metres.
+if os.path.exists(ROOT + "/bridges.json"):
+    with open(ROOT + "/bridges.json") as f:
+        spans_ = [d for d in json.load(f)["decks"] if d["use"] == "road" or d["kind"] == "truss"]
+    ground_at = lambda x, y: float(z[min(max(int(y - Z0), 0), h - 1), min(max(int(x - X0), 0), w0 - 1)]) - ZREF
+    count = 0
+    for d in spans_:
+        g_, plate = d["grid"], Polygon(d["rings"][0]).buffer(0)
+        H_ = np.array(g_["h"], float).reshape(g_["rows"], g_["cols"]) / 100
+        top_at = lambda x, y: nd.map_coordinates(H_, [(np.asarray(y) - g_["z0"]) / g_["step"], (np.asarray(x) - g_["x0"]) / g_["step"]], order=1, mode="nearest")
+        rim = plate.buffer(.4)
+        for r in data["roads"]:
+            if r["bridge"] or (r["category"] == "path") != (d["kind"] == "truss") or len(r["points"]) < 2:
+                continue
+            line = LineString(r["points"])
+            if line.distance(plate) > 3 or line.length < 3:
+                continue
+            st = np.append(np.arange(0, line.length, 1.0), line.length)
+            c = shapely.get_coordinates(shapely.line_interpolate_point(line, st))
+            on = shapely.contains_xy(rim, c[:, 0], c[:, 1])
+            ends = [(k, 1) for k in range(len(c) - 1) if on[k] and not on[k + 1]] + [(k + 1, -1) for k in range(len(c) - 1) if on[k + 1] and not on[k]]
+            ends += [(k, s_) for k, s_ in ((0, 1), (len(c) - 1, -1)) if not on[k] and Point(c[k]).distance(plate) < 3]
+            for k, way_ in ends:
+                out_ = c[k:k + 17] if way_ > 0 else c[max(0, k - 16):k + 1][::-1]
+                if len(out_) < 4:
+                    continue
+                y_ = float(top_at(c[k][:1], c[k][1:])[0])
+                if abs(ground_at(*out_[-1]) - y_) > 1.8:         # passes below, or comes in from the side
+                    continue
+                v = [x for side in widths.get("%d:%g,%g" % (r.get("way") or 0, *r["points"][0]), []) for x in side if x]
+                half = (np.median(v) if len(v) > 3 else {"major": 5.6, "street": 4.6, "service": 2.6, "path": 1.5}[r["category"]]) + 2.5
+                u_ = (out_[3] - out_[0]) / (np.hypot(*(out_[3] - out_[0])) or 1)
+                strip = LineString(np.vstack([out_[0] - u_ * 3, out_]))
+                x0, z0, x1, z1 = strip.buffer(half + 3).bounds
+                sl = slice(max(int(z0 - Z0), 0), int(z1 - Z0) + 1), slice(max(int(x0 - X0), 0), int(x1 - X0) + 1)
+                xs, zs = X[sl], Z[sl]
+                if not xs.size:
+                    continue
+                p_ = shapely.points(xs, zs)
+                near_, gap_ = shapely.distance(strip, p_), shapely.distance(plate, p_)
+                edge_ = shapely.get_coordinates(shapely.shortest_line(plate, p_))[0::2].reshape(*xs.shape, 2)
+                want_ = top_at(edge_[..., 0], edge_[..., 1]) + ZREF - .05 - .025 * gap_ - .06 * (gap_ == 0)
+                ease = np.clip((13 - gap_) / 7, 0, 1); ease = ease * ease * (3 - 2 * ease) * np.clip((half + 2 - near_) / 2, 0, 1)
+                z[sl] += ease * np.maximum(want_ - z[sl], 0) * (want_ - z[sl] < 6)
+                count += 1
+    # Nothing pokes up through a carriageway.
+    for d in spans_:
+        g_, plate = d["grid"], Polygon(d["rings"][0]).buffer(0)
+        H_ = np.array(g_["h"], float).reshape(g_["rows"], g_["cols"]) / 100
+        x0, z0, x1, z1 = plate.bounds
+        sl = slice(max(int(z0 - Z0) - 1, 0), int(z1 - Z0) + 2), slice(max(int(x0 - X0) - 1, 0), int(x1 - X0) + 2)
+        under_ = shapely.contains_xy(plate.buffer(-.3), X[sl], Z[sl])
+        top_ = nd.map_coordinates(H_, [(Z[sl] - g_["z0"]) / g_["step"], (X[sl] - g_["x0"]) / g_["step"]], order=1, mode="nearest") + ZREF
+        z[sl] = np.where(under_, np.minimum(z[sl], top_ - .16), z[sl])
+    print("bridge ends levelled", count)
 
 # --- Shores ---------------------------------------------------------------------------------------
 # The bed shelves away and low banks come down to the water, along an uneven line. Walls by the locks

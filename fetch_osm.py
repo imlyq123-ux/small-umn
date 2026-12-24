@@ -1,3 +1,4 @@
+import os
 import urllib.request
 import urllib.parse
 import json
@@ -36,14 +37,13 @@ with urllib.request.urlopen(req, timeout=90) as resp:
     raw = resp.read().decode("utf-8")
     parsed = json.loads(raw)
     print(f"Fetched {len(parsed.get('elements', []))} elements!")
-    with open("/home/alan/d8/osm_raw.json", "w") as f:
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "osm_raw.json"), "w") as f:
         f.write(raw)
-print("Saved to /home/alan/d8/osm_raw.json")
+print("Saved osm_raw.json")
 
 
 # Street furniture, artworks, bridges and stairs for build_props.py and build_bridges.py. Three small
 # queries, because one large one times out.
-import os
 import time
 
 DETAIL = {

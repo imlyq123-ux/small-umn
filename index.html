@@ -9,8 +9,68 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400;1,500&family=Inter:wght@400;500;600;700&display=swap">
 <link rel="stylesheet" href="./styles.css">
+<!-- Everything app.js will ask for, so that nothing waits for something else to be read first -->
+<link rel="modulepreload" href="./vendor/three.module.js">
+<link rel="modulepreload" href="./vendor/MapControls.js">
+<link rel="modulepreload" href="./buildings.js">
+<link rel="modulepreload" href="./streets.js">
+<link rel="modulepreload" href="./lamplight.js">
+<link rel="modulepreload" href="./obstacles.js">
+<link rel="modulepreload" href="./walk.js">
+<link rel="modulepreload" href="./terrain.js">
+<link rel="modulepreload" href="./bridges.js">
+<link rel="modulepreload" href="./props.js">
+<link rel="modulepreload" href="./actors.js">
+<link rel="modulepreload" href="./foliage.js">
+<link rel="modulepreload" href="./atmosphere.js">
+<link rel="modulepreload" href="./quality.js">
+<link rel="modulepreload" href="./facades.js">
+<link rel="modulepreload" href="./landmarks.js">
+<link rel="modulepreload" href="./houses.js">
+<link rel="modulepreload" href="./shopfronts.js">
+<link rel="modulepreload" href="./ground_paint.js">
+<link rel="modulepreload" href="./cars.js">
+<link rel="modulepreload" href="./scatter.js">
+<link rel="modulepreload" href="./statues.js">
+<link rel="modulepreload" href="./crowd.js">
+<link rel="modulepreload" href="./traffic.js">
+<link rel="modulepreload" href="./vehicles.js">
+<link rel="modulepreload" href="./foliage_grow.js">
+<link rel="modulepreload" href="./skylight.js">
+<link rel="modulepreload" href="./shadows.js">
+<link rel="modulepreload" href="./warmup.js">
+<link rel="modulepreload" href="./weather.js">
+<link rel="modulepreload" href="./lm_weisman.js">
+<link rel="modulepreload" href="./lm_mcnamara.js">
+<link rel="modulepreload" href="./lm_stadium.js">
+<link rel="modulepreload" href="./lm_pillsbury.js">
+<link rel="modulepreload" href="./lm_arenas.js">
+<link rel="modulepreload" href="./lm_campus.js">
+<link rel="modulepreload" href="./people.js">
+<link rel="modulepreload" href="./lm_kit.js">
+<link rel="modulepreload" href="./lm_stone.js">
+<link rel="preload" as="fetch" crossorigin href="./campus_data.json">
+<link rel="preload" as="fetch" crossorigin href="./bridges.json">
+<link rel="preload" as="fetch" crossorigin href="./streets.bin.gz">
+<link rel="preload" as="fetch" crossorigin href="./props.json">
+<link rel="preload" as="fetch" crossorigin href="./terrain.json">
+<link rel="preload" as="fetch" crossorigin href="./terrain.bin.gz">
+<link rel="preload" as="fetch" crossorigin href="./terrain_walls.bin.gz">
+<link rel="preload" as="fetch" crossorigin href="./foliage_cards.json">
+<link rel="preload" as="fetch" crossorigin href="./foliage.bin.gz">
+<link rel="preload" as="fetch" crossorigin href="./statues.json">
+<link rel="preload" as="fetch" crossorigin href="./statues.bin.gz">
+<link rel="preload" as="fetch" crossorigin href="./crowd.json.gz">
+<link rel="preload" as="fetch" crossorigin href="./traffic.json">
+<link rel="preload" as="fetch" crossorigin href="./vehicles.json">
+<link rel="preload" as="fetch" crossorigin href="./vehicles.bin.gz">
+<link rel="preload" as="fetch" crossorigin href="./people.json">
+<link rel="preload" as="fetch" crossorigin href="./people.bin.gz">
+<!-- end of list -->
 </head>
 <body>
+<div id="loading" role="status"><strong>Small UMN</strong><span>Fetching the campus</span><i></i></div>
+
 <!-- Main 3D Illustrated Isometric Map Canvas -->
 <div id="map"></div>
 
@@ -79,6 +139,15 @@
       <button type="button" data-wx="rain">Rain showers</button>
       <button type="button" data-wx="fog">River fog</button>
     </div>
+
+    <h3>Picture Quality</h3>
+    <div class="preset-links" id="quality-links">
+      <button type="button" data-quality="auto">Automatic</button>
+      <button type="button" data-quality="high">High</button>
+      <button type="button" data-quality="medium">Medium</button>
+      <button type="button" data-quality="low">Low</button>
+    </div>
+    <p class="note" id="quality-now"></p>
   </section>
 
   <!-- Places / About Dynamic Content Panel -->

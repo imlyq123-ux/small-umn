@@ -1,12 +1,14 @@
 import * as THREE from './vendor/three.module.js';
 import { addDeck, decksAt, groundAt, profile, riverLevel } from './terrain.js';
 import { deckSurfaceMaterial } from './streets.js';
+import { quality } from './quality.js';
 
 // Bridges, skyways, stairs, retaining walls and light-rail stations.
 //
 // Shapes and heights come from bridges.json (see build_bridges.py). Each structure is one Mesher:
-// it collects boxes and quads per material and turns them into one mesh each. Thin parts (pickets,
-// mullions, lettering) go to a second Mesher that is only shown when the viewer is near.
+// it collects boxes and quads per material. Thin parts (pickets, mullions, lettering) go to a second
+// Mesher that is only shown when the viewer is near, and its `small` one holds joints and drains.
+// All of them end up in shared bins, one mesh per material and tile of the campus.
 
 const DATA = await fetch('./bridges.json').then((r) => r.json());
 
@@ -177,15 +179,12 @@ function makeMaterials() {
   ashlar.repeat.set(1, 1);
   mats = {
     ashlar: std({ map: ashlar, roughness: .88 }),
-    stone: std({ roughness: .85 }),
+    plain: std({}), // stone, paint, metal and roof: the finish is in the vertices
     // The texture averages 0.5 (linear), so double the colour to keep the vertex colour true.
     concrete: std({ map: load('./textures/struct_concrete.jpg', true), normalMap: load('./textures/struct_concrete_n.jpg'), normalScale: new THREE.Vector2(.6, .6), color: new THREE.Color(2, 2, 2), roughness: .92 }),
     brick: std({ map: brick, roughness: .9 }),
     rock: std({ map: load('./textures/bldg_rock.jpg', true), normalMap: load('./textures/bldg_rock_n.jpg'), color: new THREE.Color(1.6, 1.6, 1.6), roughness: .95 }),
     block: std({ map: block, roughness: .95 }),
-    paint: std({ roughness: .5, metalness: .1 }),
-    metal: std({ roughness: .38, metalness: .55 }),
-    roof: std({ roughness: .85 }),
     glass: std({ color: 0x9fb0b4, transparent: true, opacity: .26, roughness: .035, metalness: .55, depthWrite: false, side: THREE.DoubleSide }),
     screen: std({ map: screen, transparent: true, depthWrite: false, side: THREE.DoubleSide, roughness: .6, metalness: .3 }),
     mural: std({ map: murals, roughness: .75, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
@@ -197,6 +196,12 @@ function makeMaterials() {
     lamp: std({ color: 0xffffff, roughness: .4, emissive: 0xffe6b8, emissiveIntensity: .15 }),
     strip: std({ color: 0xffffff, roughness: .5, emissive: 0xfff0d2, emissiveIntensity: .35 })
   };
+  mats.plain.onBeforeCompile = (sh) => {
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute vec2 finish; varying vec2 vFinish;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvFinish = finish;');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec2 vFinish;').replace('#include <roughnessmap_fragment>', 'float roughnessFactor = vFinish.x;').replace('#include <metalnessmap_fragment>', 'float metalnessFactor = vFinish.y;');
+  };
+  // Flat sheets that write no depth: both sides in one draw.
+  for (const k of ['glass', 'screen', 'pickets', 'link']) mats[k].forceSinglePass = true;
   // Weather: soft blotches, and dark streaks that run down upright faces.
   for (const mat of [mats.concrete, mats.rock, mats.block, mats.ashlar]) mat.onBeforeCompile = (sh) => {
     sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vAt; varying float vUpright;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvAt = (modelMatrix * vec4(position, 1.)).xyz; vUpright = 1. - abs(normal.y);');
@@ -216,15 +221,21 @@ function makeMaterials() {
   mats.road = deckSurfaceMaterial(); // asphalt, lane lines and rails, continued from the street
   glowing.push([mats.lamp, .15, 3.2], [mats.strip, .35, 2.2]);
 }
+/** Roughness and metalness of the materials that share `plain`. */
+const FINISH = { stone: [.85, 0], paint: [.5, .1], metal: [.38, .55], roof: [.85, 0] };
 const NO_SHADOW = new Set(['mural', 'glass', 'pickets', 'link', 'signs', 'lamp', 'strip']);
 
 // --------------------------------------------------------------------------- geometry collector
 
+const NO_UV = [[0, 0], [0, 0], [0, 0], [0, 0]];
 const colourCache = new Map();
 const rgb = (hex) => { if (!colourCache.has(hex)) colourCache.set(hex, new THREE.Color(hex)); return colourCache.get(hex); };
 
 export class Mesher {
   constructor() { this.parts = {}; }
+
+  /** Details nobody sees from more than a few houses away. */
+  get small() { return (this.tiny ??= new Mesher()); }
 
   part(mat) { return (this.parts[mat] ??= { p: [], n: [], u: [], c: [], i: [] }); }
 
@@ -236,6 +247,7 @@ export class Mesher {
     if (Math.abs(e2[0]) + Math.abs(e2[1]) + Math.abs(e2[2]) < 1e-6) e3 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
     let nx = e1[1] * e3[2] - e1[2] * e3[1], ny = e1[2] * e3[0] - e1[0] * e3[2], nz = e1[0] * e3[1] - e1[1] * e3[0];
     const l = Math.hypot(nx, ny, nz) || 1; nx /= l; ny /= l; nz /= l;
+    if (!uv && FINISH[mat]) uv = NO_UV; // plain materials have no picture
     if (!uv) {
       // Walls: along the wall and up. Flat faces: plan coordinates.
       uv = Math.abs(ny) > .7 ? [a, b, c, d].map((q) => [q[0], q[2]]) : (() => {
@@ -243,7 +255,9 @@ export class Mesher {
         return [a, b, c, d].map((q) => [q[0] * tx + q[2] * tz, q[1]]);
       })();
     }
-    for (const [j, q] of [a, b, c, d].entries()) { o.p.push(...q); o.n.push(nx, ny, nz); o.u.push(...uv[j]); o.c.push(col.r, col.g, col.b); }
+    o.p.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2], d[0], d[1], d[2]); o.n.push(nx, ny, nz, nx, ny, nz, nx, ny, nz, nx, ny, nz);
+    o.c.push(col.r, col.g, col.b, col.r, col.g, col.b, col.r, col.g, col.b, col.r, col.g, col.b);
+    o.u.push(uv[0][0], uv[0][1], uv[1][0], uv[1][1], uv[2][0], uv[2][1], uv[3][0], uv[3][1]);
     o.i.push(k, k + 1, k + 2, k, k + 2, k + 3);
   }
 
@@ -303,24 +317,68 @@ export class Mesher {
     const [cx, r, nc, nr] = rect, e = .004, u0 = cx / 8 + e, u1 = (cx + nc) / 8 - e, v1 = 1 - r / 8 - e, v0 = 1 - (r + nr) / 8 + e;
     this.quad('signs', a, b, c, d, 0xffffff, [[u0, v0], [u1, v0], [u1, v1], [u0, v1]]);
   }
+}
 
-  build() {
-    const g = new THREE.Group();
-    for (const [mat, o] of Object.entries(this.parts)) {
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.Float32BufferAttribute(o.p, 3));
-      geo.setAttribute('normal', new THREE.Float32BufferAttribute(o.n, 3));
-      geo.setAttribute('uv', new THREE.Float32BufferAttribute(o.u, 2));
-      geo.setAttribute('color', new THREE.Float32BufferAttribute(o.c, 3));
-      geo.setIndex(o.i);
-      const mesh = new THREE.Mesh(geo, mats[mat]);
-      mesh.castShadow = !NO_SHADOW.has(mat);
-      mesh.receiveShadow = true;
-      if (mats[mat].transparent) mesh.renderOrder = 3;
-      g.add(mesh);
+// --------------------------------------------------------------------------- bins: one mesh per material, tile and tier
+
+// size of the tiles (twice that for the rarer materials); how far away a tile is still drawn; pixels per metre from which the map shows it
+const TIERS = {
+  main: { size: 480, range: Infinity, px: 0 },
+  thin: { size: 400, range: 500, px: 1.2 }, // bars and posts of a hand's width
+  fine: { size: 260, range: 260, px: 2.2 },
+  wires: { size: 320, range: 150, px: 2.2 },
+  small: { size: 200, range: 80, px: 5 }
+};
+const bins = new Map();
+
+/** A typed array that grows. */
+class List {
+  constructor(Type) { this.a = new Type(3072); this.n = 0; }
+  /** Room for k more; returns where they start. */
+  more(k) { const at = this.n; this.n += k; if (this.n > this.a.length) { const b = new this.a.constructor(this.a.length * 2); b.set(this.a); this.a = b; } return at; }
+  done(size, normalized = true) { return new THREE.BufferAttribute(this.a.slice(0, this.n), size, normalized); }
+}
+
+/** Sorts a Mesher's triangles into the bins. */
+function collect(mesher, tier) {
+  for (const [name, o] of Object.entries(mesher.parts)) {
+    const n = o.p.length / 3, to = new Int32Array(n), bin = new Array(n).fill(null), finish = FINISH[name], mat = finish ? 'plain' : name, P = o.p;
+    const side = (a, b) => Math.hypot(P[a * 3] - P[b * 3], P[a * 3 + 1] - P[b * 3 + 1], P[a * 3 + 2] - P[b * 3 + 2]);
+    let t = null, key = -1, was = '';
+    for (let i = 0; i < o.i.length; i += 3) {
+      const a = o.i[i], b = o.i[i + 1], c = o.i[i + 2], level = tier === 'main' && finish && Math.min(side(a, b), side(b, c), side(c, a)) < .13 ? 'thin' : tier, size = TIERS[level].size * (mat === 'plain' || mat === 'concrete' ? 1 : 2);
+      const spot = Math.floor(P[a * 3] / size) * 64 + Math.floor(P[a * 3 + 2] / size);
+      if (spot !== key || level !== was) { key = spot; was = level; const k = `${level}|${mat}|${spot}`; t = bins.get(k); if (!t) bins.set(k, (t = { level, mat, p: new List(Float32Array), n: new List(Int16Array), c: new List(Uint16Array), u: new List(finish ? Uint8Array : Float32Array), i: new List(Uint32Array) })); }
+      for (let e = 0; e < 3; e++) {
+        const v = o.i[i + e], q = v * 3;
+        if (bin[v] !== t) {
+          bin[v] = t; const p = t.p.more(3), n4 = t.n.more(4), c4 = t.c.more(4); to[v] = p / 3;
+          for (let k = 0; k < 3; k++) { t.p.a[p + k] = P[q + k]; t.n.a[n4 + k] = o.n[q + k] * 32767; t.c.a[c4 + k] = Math.min(1, o.c[q + k]) * 65535; }
+          t.c.a[c4 + 3] = 65535;
+          if (finish) { const f = t.u.more(4); t.u.a[f] = finish[0] * 255; t.u.a[f + 1] = finish[1] * 255; } else { const f = t.u.more(2); t.u.a[f] = o.u[v * 2]; t.u.a[f + 1] = o.u[v * 2 + 1]; }
+        }
+        const at = t.i.more(1); t.i.a[at] = to[v]; // in two steps: more() may replace the array
+      }
     }
-    return g;
   }
+}
+
+/** Turns the bins into meshes: [{ mesh, tier, box }]. */
+function pour(group) {
+  const out = [];
+  for (const { level, mat, p, n, u, c, i } of bins.values()) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', p.done(3, false)); geo.setAttribute('normal', n.done(4)); geo.setAttribute('color', c.done(4));
+    if (mat === 'plain') geo.setAttribute('finish', u.done(4)); else geo.setAttribute('uv', u.done(2, false));
+    geo.setIndex(p.n < 196608 ? new THREE.BufferAttribute(Uint16Array.from(i.a.subarray(0, i.n)), 1) : i.done(1, false));
+    geo.computeBoundingBox(); geo.computeBoundingSphere();
+    const mesh = new THREE.Mesh(geo, mats[mat]);
+    mesh.castShadow = !NO_SHADOW.has(mat); mesh.receiveShadow = true;
+    if (mats[mat].transparent) mesh.renderOrder = 3;
+    mesh.name = `${level} ${mat}`; group.add(mesh); out.push({ mesh, tier: TIERS[level], box: geo.boundingBox, casts: mesh.castShadow, always: level === 'main' });
+  }
+  bins.clear();
+  return out;
 }
 
 // --------------------------------------------------------------------------- decks
@@ -359,6 +417,7 @@ function clipToTriangle(ring, tri) {
   return out;
 }
 
+const ONE_TRI = [[0, 1, 2]];
 /** Flat faces of a deck: its top (or its underside when flip is set), following the height grid. */
 function deckFace(m, mat, deck, drop, hex, flip = false, keep = []) {
   const { x0, z0, step, cols, rows } = deck.grid, [outer, ...holes] = deck.rings, y = deck.heightAt;
@@ -370,7 +429,7 @@ function deckFace(m, mat, deck, drop, hex, flip = false, keep = []) {
       src.forEach((p, i) => { const q = src[(i + 1) % src.length], a = f(...p), b = f(...q); if (a >= 0) poly.push(p); if (a >= 0 !== b >= 0) { const t = a / (a - b); poly.push([p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]); } });
     }
     if (poly.length < 3) return;
-    const tris = THREE.ShapeUtils.triangulateShape(poly.map(([x, z]) => new THREE.Vector2(x, z)), []);
+    const tris = poly.length === 3 ? ONE_TRI : THREE.ShapeUtils.triangulateShape(poly.map(([x, z]) => new THREE.Vector2(x, z)), []);
     const k = o.p.length / 3;
     for (const [x, z] of poly) {
       const e = .5, nx = y(x - e, z) - y(x + e, z), nz = y(x, z - e) - y(x, z + e), l = Math.hypot(nx, 1, nz), f = flip ? -1 : 1;
@@ -418,14 +477,15 @@ function openEdges(deck, step = 2) {
     const sign = area > 0 ? 1 : -1;
     let run = null;
     ring.forEach((p, i) => {
-      const q = ring[(i + 1) % ring.length], l = Math.hypot(q[0] - p[0], q[1] - p[1]), n = Math.max(1, Math.round(l / step));
-      const ox = ((q[1] - p[1]) / l) * sign, oz = (-(q[0] - p[0]) / l) * sign; // outward
+      const q = ring[(i + 1) % ring.length], l = Math.hypot(q[0] - p[0], q[1] - p[1]), n = Math.max(1, Math.round(l / (deck.kind === 'foot' ? .6 : step)));
+      const ox = ((q[1] - p[1]) / l) * sign, oz = (-(q[0] - p[0]) / l) * sign; // outward; short pieces on footbridges, whose stairs are narrow
       for (let k = 0; k < n; k++) {
         const a = [p[0] + ((q[0] - p[0]) * k) / n, p[1] + ((q[1] - p[1]) * k) / n], b = [p[0] + ((q[0] - p[0]) * (k + 1)) / n, p[1] + ((q[1] - p[1]) * (k + 1)) / n];
         const mx = (a[0] + b[0]) / 2 + ox * 1.1, mz = (a[1] + b[1]) / 2 + oz * 1.1, y = deck.heightAt(mx, mz);
         // A road also needs its parapet where the bank falls away just beyond the edge.
         const falls = deck.use === 'road' && y - groundAt(mx + ox * 2.2, mz + oz * 2.2) > 2 && !decksAt(mx + ox * 2.2, mz + oz * 2.2).some((d) => Math.abs(d.y - y) < 1);
-        const level = (Math.abs(groundAt(mx, mz) - y) < step0 && !falls) || decksAt(mx, mz).some((d) => Math.abs(d.y - y) < .75);
+        const level = (Math.abs(groundAt(mx, mz) - y) < step0 && !falls) || decksAt(mx, mz).some((d) => Math.abs(d.y - y) < .75)
+          || decksAt(mx - ox * .7, mz - oz * .7).some((d) => Math.abs(d.y - y) < .75); // stairs may drop fast: look close by too
         if (level || blocked?.(mx, mz, y)) { if (run) runs.push(run); run = null; continue; }
         if (!run) run = { pts: [a], out: [] };
         run.pts.push(b); run.out.push([ox, oz]);
@@ -487,9 +547,16 @@ function washingtonBridge(upper, lower) {
   deckFace(m, 'paver', upper, 0, 0xb7a992, false, [(x, z) => 1 - S(x, z)]);
   deckFace(m, 'paver', upper, 0, 0xb7a992, false, [(x, z) => S(x, z) - 415]);
   deckFace(m, 'concrete', upper, .4, 0x77736c, true);
-  for (const run of openEdges(upper)) {
-    const s = S(...run.pts[run.pts.length >> 1]);
-    fascia(m, upper, run, s > -2 ? [[0, .2, 'concrete', PALE], [.2, .82, 'paint', 0xe5ab12]] : [[0, .9, 'concrete', PALE]]);
+  for (const run of openEdges(upper).flatMap((r) => { // the yellow beam belongs to the bridge, not to the plaza
+    const parts = [];
+    r.out.forEach((o, i) => {
+      const [p, q] = [r.pts[i], r.pts[i + 1]], on = S((p[0] + q[0]) / 2, (p[1] + q[1]) / 2) > 3;
+      if (!parts.length || parts.at(-1).on !== on) parts.push({ on, pts: [p], out: [] });
+      parts.at(-1).pts.push(q); parts.at(-1).out.push(o);
+    });
+    return parts;
+  })) {
+    fascia(m, upper, run, run.on ? [[0, .2, 'concrete', PALE], [.2, .82, 'paint', 0xe5ab12]] : [[0, .9, 'concrete', PALE]]);
     railing(m, fine, upper, run, { height: 1.1 });
   }
 
@@ -503,12 +570,12 @@ function washingtonBridge(upper, lower) {
 
   // Covered walkway: maroon posts and panels, a ribbon of windows, roof wings tilted up to the sides
   // and a raised strip along the middle.
-  const S0 = 11.5, S1 = 413.5, BAY = (S1 - S0) / 82, W = 4.9, EAVE = 6.2;
-  for (let i = 0; i <= 82; i++) {
-    const s = S0 + i * BAY, y = top(s), next = Math.min(S1, s + BAY), Y = top(next), door = i % 14 === 6;
+  const [S0, S1, BAYS] = DATA.wash.roof, BAY = (S1 - S0) / BAYS, W = 4.9, EAVE = 6.2;
+  for (let i = 0; i <= BAYS; i++) {
+    const s = S0 + i * BAY, y = top(s), next = Math.min(S1, s + BAY), Y = top(next), door = i % 14 === 6, raised = i > 2 && i < BAYS - 2; // the strip stops short of both ends
     for (const side of [-1, 1]) {
       m.post('paint', ...[0, 2].map((k) => P(s, side * W, 0)[k]), y, y + 3.3, .26, .22, along, MAROON, { cap: false });
-      if (i === 82) continue;
+      if (i === BAYS) continue;
       const q = (t, h0, h1) => (side > 0 ? [P(s, t, y + h0), P(next, t, Y + h0), P(next, t, Y + h1), P(s, t, y + h1)] : [P(next, t, Y + h0), P(s, t, y + h0), P(s, t, y + h1), P(next, t, Y + h1)]);
       m.beam('paint', P(s, side * W, y + 3.3), P(next, side * W, Y + 3.3), .24, .62, MAROON, { ends: false });
       if (!door) {
@@ -526,14 +593,16 @@ function washingtonBridge(upper, lower) {
         for (let k2 = 1; k2 < 4; k2++) { const f = k2 / 4, v = P(s + BAY * f, side * W, 0); fine.post('paint', v[0], v[2], y + (Y - y) * f + 1.16, y + (Y - y) * f + 2.7, .07, .1, along, MAROON, { cap: false }); }
       }
       // Wing: from 2.95 m at the valley to 3.55 m at the eave.
-      const o = i === 0 ? -.8 : 0, e = i === 81 ? .8 : 0, A = (t, h) => P(s + o, side * t, y + h), B = (t, h) => P(next + e, side * t, Y + h);
+      const o = i === 0 ? -.8 : 0, e = i === BAYS - 1 ? .8 : 0, A = (t, h) => P(s + o, side * t, y + h), B = (t, h) => P(next + e, side * t, Y + h);
       const pair = (mat, t0, h0, t1, h1, hex, up) => { const f = [A(t0, h0), B(t0, h0), B(t1, h1), A(t1, h1)]; m.quad(mat, ...(side > 0 !== up ? f : [f[1], f[0], f[3], f[2]]), hex); };
       pair('roof', 1.7, 2.97, EAVE, 3.57, 0x9d9a92, true);
       pair('paint', 1.7, 2.78, EAVE, 3.38, 0xe4e0d4, false);
       pair('paint', EAVE, 3.38, EAVE, 3.57, 0x5a4a45, false);
-      pair('paint', 1.7, 2.97, 1.7, 3.8, 0x6d6a64, false);
+      if (raised) pair('paint', 1.7, 2.97, 1.7, 3.8, 0x6d6a64, false);
       if (side > 0) {
-        m.quad('roof', A(1.8, 3.85), B(1.8, 3.85), P(next + e, -1.8, Y + 3.85), P(s + o, -1.8, y + 3.85), 0x8b8982);
+        const lid = raised ? 3.85 : 2.97;
+        m.quad('roof', A(1.8, lid), B(1.8, lid), P(next + e, -1.8, Y + lid), P(s + o, -1.8, y + lid), 0x8b8982);
+        if (raised) for (const [r, S_, q] of [[i === 3, s, y], [i === BAYS - 3, next, Y]]) if (r) { const v = [P(S_, -1.8, q + 2.97), P(S_, 1.8, q + 2.97), P(S_, 1.8, q + 3.85), P(S_, -1.8, q + 3.85)]; m.quad('paint', ...v, 0x6d6a64); m.quad('paint', ...v.reverse(), 0x6d6a64); }
         m.quad('roof', P(s + o, -1.7, y + 2.78), P(next + e, -1.7, Y + 2.78), B(1.7, 2.78), A(1.7, 2.78), 0x35332f);
         // Expanded-metal ceiling in a white frame, resin floor with a dirt line along the walls.
         for (const t of [-1.68, -.32, .32, 1.68]) m.beam('paint', P(s, t, y + 2.79), P(next, t, Y + 2.79), .07, .05, 0xc9c7c0, { ends: false });
@@ -544,7 +613,7 @@ function washingtonBridge(upper, lower) {
         fine.quad('strip', P(s + 1, -.12, y + 2.76), P(s + 3.4, -.12, y + 2.76), P(s + 3.4, .12, y + 2.76), P(s + 1, .12, y + 2.76), 0xffffff);
       }
     }
-    if (i % 2 === 0 && i < 82 && i > 0) {
+    if (i % 2 === 0 && i < BAYS && i > 0) {
       const [x, , z] = P(s, 0, 0);
       // Rolled steel columns: two flanges, a web and a base plate.
       const CREAM = 0xc9bd98;
@@ -710,7 +779,7 @@ function tenthAvenue(deck) {
 }
 
 /** Steel finger joint across a deck from A to B (points on its surface). */
-function deckJoint(fine, A, B) {
+function deckJoint({ small: fine }, A, B) {
   const l = Math.hypot(B[0] - A[0], B[2] - A[2]) || 1, d = [(B[0] - A[0]) / l, (B[2] - A[2]) / l], n = [-d[1], d[0]];
   const at = (f, o, y = .012) => [A[0] + (B[0] - A[0]) * f + n[0] * o, A[1] + (B[1] - A[1]) * f + y, A[2] + (B[2] - A[2]) * f + n[1] * o];
   const strip = (a, b, y, hex, mat) => { for (let k = 0; k < 6; k++) fine.quad(mat, at(k / 6, b, y), at((k + 1) / 6, b, y), at((k + 1) / 6, a, y), at(k / 6, a, y), hex); };
@@ -718,7 +787,7 @@ function deckJoint(fine, A, B) {
 }
 
 /** Gully beside the parapet, and the pipe that carries it down past the slab. */
-function deckDrain(fine, deck, x, z, [ox, oz]) {
+function deckDrain({ small: fine }, deck, x, z, [ox, oz]) {
   const y = deck.heightAt(x, z), at = (u, v, h) => [x - oz * u + ox * v, y + h, z + ox * u + oz * v];
   fine.quad('roof', at(-.3, .17, .014), at(.3, .17, .014), at(.3, -.17, .014), at(-.3, -.17, .014), 0x17191a);
   fine.quad('roof', at(-.3, -.17, .014), at(.3, -.17, .014), at(.3, .17, .014), at(-.3, .17, .014), 0x17191a);
@@ -736,7 +805,7 @@ function bigDeck(m, fine, deck, rail, slab = .3, edge = [[0, .55, 'concrete', PA
     // Panel joints in the parapet.
     if (rail.style === 'parapet') for (let i = 2; i < run.out.length; i += 3) {
       const [ox, oz] = run.out[i], p = run.pts[i], y = deck.heightAt(...p), d = [-oz * .012, ox * .012];
-      for (const o of [.012, -.312]) { const x = p[0] + ox * o, z = p[1] + oz * o, q = [[x - d[0], y, z - d[1]], [x + d[0], y, z + d[1]], [x + d[0], y + .84, z + d[1]], [x - d[0], y + .84, z - d[1]]]; fine.quad('roof', ...q, 0x4a4842); fine.quad('roof', q[1], q[0], q[3], q[2], 0x4a4842); }
+      for (const o of [.012, -.312]) { const x = p[0] + ox * o, z = p[1] + oz * o, q = [[x - d[0], y, z - d[1]], [x + d[0], y, z + d[1]], [x + d[0], y + .84, z + d[1]], [x - d[0], y + .84, z - d[1]]]; fine.small.quad('roof', ...q, 0x4a4842); fine.small.quad('roof', q[1], q[0], q[3], q[2], 0x4a4842); }
     }
   }
 }
@@ -877,8 +946,8 @@ function overpass(deck) {
     };
     front('concrete', P[3], P[2], P[1], P[0], 0xa39f95);
     const len = Math.hypot(P[1][0] - P[0][0], P[1][2] - P[0][2]), n = Math.max(1, Math.round(len / 3)), run = Math.hypot(P[3][0] - P[0][0], P[3][2] - P[0][2]), k = Math.max(1, Math.round(run / 2.5));
-    for (let i = 1; i < n; i++) fine.beam('roof', up(mix(P[3], P[2], i / n), .006), up(mix(P[0], P[1], i / n), .006), .03, .02, 0x55514a, { ends: false, bottom: false });
-    for (let i = 1; i < k; i++) fine.beam('roof', up(mix(P[3], P[0], i / k), .006), up(mix(P[2], P[1], i / k), .006), .03, .02, 0x55514a, { ends: false, bottom: false });
+    for (let i = 1; i < n; i++) fine.small.beam('roof', up(mix(P[3], P[2], i / n), .006), up(mix(P[0], P[1], i / n), .006), .03, .02, 0x55514a, { ends: false, bottom: false });
+    for (let i = 1; i < k; i++) fine.small.beam('roof', up(mix(P[3], P[0], i / k), .006), up(mix(P[2], P[1], i / k), .006), .03, .02, 0x55514a, { ends: false, bottom: false });
     m.beam('concrete', up(P[3], .12), up(P[2], .12), .4, .8, CONCRETE);
     const T = [P[0], P[1]].map((c) => [c[0], y(c[0], c[2]) - .3, c[2]]);
     m.beam('concrete', T[0], T[1], .9, [T[0][1] - P[0][1] + .6, T[1][1] - P[1][1] + .6], CONCRETE);
@@ -926,7 +995,14 @@ function terrace(deck) {
       if (!part) parts.push((part = { pts: [a], out: [] }));
       part.pts.push(b); part.out.push(o);
     });
-    for (const q of parts) railing(m, fine, deck, q, { height: 1.07, hex: 0x3a3d3f });
+    for (const q of parts) {
+      if (!deck.parapet) railing(m, fine, deck, q, { height: 1.07, hex: 0x3a3d3f });
+      else q.out.forEach((o, i) => { // brick with a concrete coping
+        const a = q.pts[i], b = q.pts[i + 1], at = (p, h) => [p[0], y(...p) + h, p[1]];
+        m.beam(deck.parapet === 2 ? 'concrete' : 'brick', at(a, .82), at(b, .82), .3, .84, deck.parapet === 2 ? CONCRETE : 0x9a6a55, { ends: i === 0 || i === q.out.length - 1 });
+        m.beam('concrete', at(a, .92), at(b, .92), .38, .1, PALE, { ends: i === 0 || i === q.out.length - 1 });
+      });
+    }
   }
   return [m, fine];
 }
@@ -987,12 +1063,12 @@ function skyway(sw) {
     if (!k) { // seen from the street: edge beams, soffit panel joints, a drip groove and small downlights
       for (const side of [-1, 1]) {
         m.beam('metal', P(0, side * (half - .12), lo(0) + .02), P(len, side * (half - .12), lo(len) + .02), .24, .2, L.frame, { ends: false });
-        fine.beam('roof', P(0, side * (half - .34), lo(0) + .004), P(len, side * (half - .34), lo(len) + .004), .025, .012, 0x2a2b2b, { ends: false });
+        fine.small.beam('roof', P(0, side * (half - .34), lo(0) + .004), P(len, side * (half - .34), lo(len) + .004), .025, .012, 0x2a2b2b, { ends: false });
       }
       const n = Math.max(2, Math.round(len / 3));
       for (let i = 1; i < n; i++) {
         const s = (len * i) / n, y = lo(s);
-        fine.beam('roof', P(s, -half + .25, y + .004), P(s, half - .25, y + .004), .022, .012, 0x3a3936, { ends: false });
+        fine.small.beam('roof', P(s, -half + .25, y + .004), P(s, half - .25, y + .004), .022, .012, 0x3a3936, { ends: false });
         if (i % 2) { const p = P(s - len / n / 2, 0, 0); fine.post('metal', p[0], p[2], y - .05, y, .34, .34, d, 0x2c2f31); fine.quad('lamp', P(s - len / n / 2 - .12, .12, y - .055), P(s - len / n / 2 - .12, -.12, y - .055), P(s - len / n / 2 + .12, -.12, y - .055), P(s - len / n / 2 + .12, .12, y - .055), 0xffffff); }
       }
     }
@@ -1059,14 +1135,15 @@ function staircase(m, fine, st) {
   lift = Math.min(lift, .6);
   const P = (s, t, y) => { const f = frame(Math.min(len, s)); return [f.x - f.d[1] * t, y + lift, f.z + f.d[0] * t]; };
   for (const [s, e, y] of steps) {
-    m.beam('concrete', P(s, 0, y), P(e + .03, 0, y), st.w, Math.max(.45, h * 2), 0xa9a498);
-    if (e - s < 1) fine.quad('roof', P(s + .01, half, y + .006), P(s + .06, half, y + .006), P(s + .06, -half, y + .006), P(s + .01, -half, y + .006), 0x5e5a53);
+    const f = frame((s + e) / 2);
+    m.beam('concrete', P(s, 0, y), P(e + .03, 0, y), st.w, Math.max(.45, h * 2, st.solid ? y - groundAt(f.x, f.z) + .3 : 0), 0xa9a498);
+    if (e - s < 1) fine.small.quad('roof', P(s + .01, half, y + .006), P(s + .06, half, y + .006), P(s + .06, -half, y + .006), P(s + .01, -half, y + .006), 0x5e5a53);
   }
   const slope = (s) => { const k = steps.find((q) => s <= q[1]) || steps[n - 1]; const f = Math.min(1, Math.max(0, (s - k[0]) / run)); return k[2] - h + h * f; };
   for (const t of [-half - .12, half + .12]) for (let s = 0; s < len; s += 2) {
     const e = Math.min(len, s + 2); m.beam('concrete', P(s, t, slope(s) + .16), P(e, t, slope(e) + .16), .24, .9, CONCRETE, { ends: s === 0 || e === len });
   }
-  for (let s = 1; s < len; s += 3) { // stilts where the flight stands clear of the slope
+  if (!st.solid) for (let s = 1; s < len; s += 3) { // stilts where the flight stands clear of the slope
     for (const t of [-half + .1, half - .1]) { const p = P(s, t, 0), g = groundAt(p[0], p[2]), y = slope(s) + lift - .4; if (y - g > .5) m.post('metal', p[0], p[2], g - .4, y, .2, .2, frame(s).d, 0x55595c, { cap: false }); }
   }
   for (const end of st.pad || []) { // level landing slab where the flight meets the ground
@@ -1108,12 +1185,12 @@ function retainingWall(m, fine, w) {
       Q(m, 'concrete', at(i, f, ya), at(i + 1, f, yb), at(i + 1, f, yb + h), at(i, f, ya + h), capHex);
       Q(m, 'concrete', at(i, f, ya + h), at(i + 1, f, yb + h), at(i + 1, b, yb + h), at(i, b, ya + h), capHex);
       Q(m, 'concrete', at(i + 1, b, yb), at(i, b, ya), at(i, b, ya + h), at(i + 1, b, yb + h), capHex);
-      Q(fine, 'concrete', at(i + 1, f, yb), at(i, f, ya), at(i, c, ya), at(i + 1, c, yb), 0x77736b);
+      Q(fine.small, 'concrete', at(i + 1, f, yb), at(i, f, ya), at(i, c, ya), at(i + 1, c, yb), 0x77736b);
     }
     if (w.face === 'concrete' && Math.floor(run / 6) !== Math.floor((run + l) / 6)) { // contraction joint, with a weep hole at its foot
       const d = [normal[i][1], -normal[i][0]], j = (s, y) => { const q = at(i + 1, -.012, y); return [q[0] + d[0] * s, y, q[2] + d[1] * s]; }, g = foot[i + 1] + .5;
-      Q(fine, 'roof', j(-.012, g - .1), j(.012, g - .1), j(.012, yb), j(-.012, yb), 0x4b4842);
-      if (yb - g > 1) Q(fine, 'roof', j(-1.05, g + .22), j(-.97, g + .22), j(-.97, g + .3), j(-1.05, g + .3), 0x24221f);
+      Q(fine.small, 'roof', j(-.012, g - .1), j(.012, g - .1), j(.012, yb), j(-.012, yb), 0x4b4842);
+      if (yb - g > 1) Q(fine.small, 'roof', j(-1.05, g + .22), j(-.97, g + .22), j(-.97, g + .3), j(-1.05, g + .3), 0x24221f);
     }
     // Creeper over some of the older stone and block walls, hanging from the coping.
     if ((w.face === 'stone' || w.face === 'block') && Math.abs(Math.sin(w.p[0][0] * 1.7)) > .62 && ya - foot[i] > 1.6) {
@@ -1145,8 +1222,8 @@ function court(c) {
       const a = x0 + ((x1 - x0) * i) / n, b = x0 + ((x1 - x0) * (i + 1)) / n;
       if (kind !== 'garden') m.quad(top, [a, y(a), z1], [b, y(b), z1], [b, y(b), z0], [a, y(a), z0], hex);
       m.quad(side, [a, foot, z1], [b, foot, z1], [b, y(b), z1], [a, y(a), z1], kind === 'bed' ? hexes.cope : hex); m.quad(side, [b, foot, z0], [a, foot, z0], [a, y(a), z0], [b, y(b), z0], kind === 'bed' ? hexes.cope : hex);
-      if (i && kind === 'ramp') fine.quad('roof', [a - .006, y(a) + .004, z1], [a + .006, y(a) + .004, z1], [a + .006, y(a) + .004, z0], [a - .006, y(a) + .004, z0], 0x6d6961);
-      if (i && (kind === 'ledge' || kind === 'seat')) fine.quad('roof', [a - .004, ya + .004, z1], [a + .004, ya + .004, z1], [a + .004, ya + .004, z0], [a - .004, ya + .004, z0], 0x7a7060);
+      if (i && kind === 'ramp') fine.small.quad('roof', [a - .006, y(a) + .004, z1], [a + .006, y(a) + .004, z1], [a + .006, y(a) + .004, z0], [a - .006, y(a) + .004, z0], 0x6d6961);
+      if (i && (kind === 'ledge' || kind === 'seat')) fine.small.quad('roof', [a - .004, ya + .004, z1], [a + .004, ya + .004, z1], [a + .004, ya + .004, z0], [a - .004, ya + .004, z0], 0x7a7060);
     }
     const end = kind === 'bed' ? hexes.cope : hex;
     m.quad(side, [x0, foot, z0], [x0, foot, z1], [x0, ya, z1], [x0, ya, z0], end); m.quad(side, [x1, foot, z1], [x1, foot, z0], [x1, yb, z0], [x1, yb, z1], end);
@@ -1233,7 +1310,7 @@ function overheadLine(tracks, place) {
         }
       }
     });
-    place([m, fine], 260);
+    place([m, fine]);
   }
   // Under a bridge the messenger wire drops down to clear the girders.
   const clear = (x, z, y) => decksAt(x, z).reduce((h, d) => (d.y > y + 3 ? Math.min(h, d.y - y - 1.45) : h), 9);
@@ -1249,7 +1326,7 @@ function overheadLine(tracks, place) {
         fine.bar('metal', [mid[0], ym + hang(sm), mid[1]], [b[0], yb + hang(t.at[i + 1]), b[1]], .024, WIRE);
         fine.bar('metal', [mid[0], ym + 5.1, mid[1]], [mid[0], ym + hang(sm), mid[1]], .014, WIRE);
       }
-      place([new Mesher(), fine], 150);
+      collect(fine, 'wires');
     }
   });
 }
@@ -1297,7 +1374,7 @@ function stations(tracks, place) {
         m.sign(SIGN[p.name], c(1.48, 2.87, -.05), c(-1.48, 2.87, -.05), c(-1.48, 3.31, -.05), c(1.48, 3.31, -.05));
       }
     }
-    place([m, fine], 200);
+    place([m, fine]);
   }
   for (const c of DATA.lrt.canopies) {
     const m = new Mesher(), fine = new Mesher(), [a, b, , e] = c.rect, L = Math.hypot(b[0] - a[0], b[1] - a[1]), W = Math.hypot(e[0] - a[0], e[1] - a[1]);
@@ -1327,7 +1404,7 @@ function stations(tracks, place) {
       fine.beam('metal', P(s0 + .3, W / 2 + .5, floor + .46), P(s1 - .3, W / 2 + .5, floor + .46), .42, .07, 0x6b5a48);
       fine.beam('strip', P(s0, W / 2, eave - .25), P(s1, W / 2, eave - .25), .16, .06, 0xffffff);
     }
-    place([m, fine], 200);
+    place([m, fine]);
   }
 }
 
@@ -1385,7 +1462,8 @@ function stationTower(t) {
 
 export function createBridges(data) {
   makeMaterials();
-  const group = new THREE.Group(), near = []; // near: [fine group, x, z, radius]
+  const group = new THREE.Group();
+  group.name = 'mod-bridges'; group.matrixWorldAutoUpdate = false; // nothing here moves
   const decks = DATA.decks.map((d) => ({ ...d, heightAt: gridHeight(d.grid) }));
   for (const d of decks) addDeck(d);
 
@@ -1403,49 +1481,56 @@ export function createBridges(data) {
   });
   blocked = (x, z) => boxes.some((b) => x > b.x0 && x < b.x1 && z > b.z0 && z < b.z1 && inRing(x, z, b.ring));
 
-  const place = ([main, fine], range = 260) => {
-    if (Object.keys(main.parts).length) group.add(main.build());
-    const f = fine.build(), box = new THREE.Box3().setFromObject(f);
-    if (box.isEmpty()) return;
-    group.add(f);
-    near.push({ f, box, range });
-  };
+  const place = ([main, fine]) => { collect(main, 'main'); collect(fine, 'fine'); if (fine.tiny) collect(fine.tiny, 'small'); };
   const lower = decks.find((d) => d.kind === 'washroad');
   for (const d of decks) {
-    if (d.kind === 'wash') place(washingtonBridge(d, lower), 420);
+    if (d.kind === 'wash') place(washingtonBridge(d, lower));
     else if (d.kind === 'arch') place(tenthAvenue(d));
     else if (d.kind === 'box') place(saintAnthonyFalls(d));
     else if (d.kind === 'truss') place(bridgeNine(d));
     else if (d.kind === 'girder') place(dartmouth(d));
     else if (d.kind === 'over') place(overpass(d));
-    else if (d.kind === 'terrace') place(terrace(d), 160);
+    else if (d.kind === 'terrace') place(terrace(d));
     else if (d.kind !== 'washroad') place(footbridge(d));
   }
-  for (const s of DATA.skyways) place(skyway(s), 220);
-  for (const t of DATA.towers) place(stationTower(t), 220);
+  for (const s of DATA.skyways) place(skyway(s));
+  for (const t of DATA.towers) place(stationTower(t));
 
-  // Stairs and walls are small and everywhere: one pair of meshes per 260 m tile.
-  const tiles = new Map(), tile = ([x, z]) => {
-    const k = `${Math.floor(x / 260)},${Math.floor(z / 260)}`;
-    if (!tiles.has(k)) tiles.set(k, [new Mesher(), new Mesher()]);
-    return tiles.get(k);
-  };
-  for (const c of DATA.courts) place(court(c), 160);
-  for (const s of DATA.stairs) staircase(...tile(s.p[0]), s);
-  for (const w of DATA.walls) wall(...tile(w.p[0]), w);
-  for (const t of tiles.values()) place(t, 160);
+  const land = [new Mesher(), new Mesher()]; // stairs and walls are small and everywhere
+  for (const c of DATA.courts) place(court(c));
+  for (const s of DATA.stairs) staircase(...land, s);
+  for (const w of DATA.walls) wall(...land, w);
+  for (const { r: [x0, z0, x1, z1], y: [ya, yb], ground } of DATA.sheds ?? []) { // flat roof on columns
+    const zm = (z0 + z1) / 2, wide = z1 - z0;
+    land[0].beam('concrete', [x0, ya, zm], [x1, yb, zm], wide, .55, PALE);
+    land[0].beam('concrete', [x1 - .5, yb - .5, z0], [x1 - .5, yb - .5, z1], .5, .5, CONCRETE);
+    for (let i = 0; i <= 4; i++) land[0].post('concrete', x1 - .5, z0 + .4 + ((wide - .8) * i) / 4, ground - .4, yb - .6, .45, .45, [1, 0], CONCRETE, { cap: false });
+  }
+  for (const [x, z, y, nx, nz, w, h] of DATA.portals ?? []) { // garage doors where a driveway runs into a high wall
+    const u = [nz, -nx], at = (t, o) => [x + u[0] * t + nx * o, z + u[1] * t + nz * o], box = (t0, t1, y0, y1, depth, mat, hex) => { const [px, pz] = at((t0 + t1) / 2, depth / 2 - .1); land[0].post(mat, px, pz, y + y0, y + y1, t1 - t0, depth + .2, u, hex); };
+    box(-w / 2, w / 2, -.3, h, .06, 'paint', 0x8b8d8a);
+    for (let k = .45; k < h - .1; k += .45) box(-w / 2, w / 2, k - .012, k + .012, .075, 'paint', 0x5d5f5d);
+    for (const s of [-1, 1]) box(s * w / 2 - .14, s * w / 2 + .14, -.3, h + .24, .2, 'concrete', CONCRETE);
+    box(-w / 2 - .14, w / 2 + .14, h, h + .26, .22, 'concrete', CONCRETE);
+  }
+  place(land);
 
   const tracks = makeTracks();
   overheadLine(tracks, place);
   stations(tracks, place);
+  const parts = pour(group);
 
-  let night = -1;
+  let night = -1, last = null;
   return {
     group,
     update({ mode, eye, pxPerMetre }) {
-      for (const n of near) {
-        const d = mode === 'walk' ? n.box.distanceToPoint(eye) : pxPerMetre > 2.2 ? 0 : Infinity;
-        n.f.visible = d < n.range;
+      const walk = mode === 'walk';
+      if (last && last.walk === walk && last.level === quality.level && (walk ? last.eye.distanceTo(eye) < 3 : last.px === pxPerMetre)) return;
+      last = { walk, px: pxPerMetre, level: quality.level, eye: eye.clone() };
+      for (const { mesh, tier, box, casts, always } of parts) {
+        const d = walk ? box.distanceToPoint(eye) : 0;
+        mesh.visible = always || (walk ? d < tier.range * quality.reach : pxPerMetre >= tier.px);
+        mesh.castShadow = casts && (always || (walk ? d < 70 * quality.shadows : pxPerMetre > 3)); // a thin bar's shadow is lost in the wide maps
       }
     },
     setNight(k) {

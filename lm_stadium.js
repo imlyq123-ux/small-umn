@@ -1,6 +1,7 @@
 import * as THREE from './vendor/three.module.js';
 import { addDeck, groundAt } from './terrain.js';
 import { MAT } from './facades.js';
+import { quality } from './quality.js';
 import { addWall, archRing, capSurface, cleanRing, doorLeaves, pipe, shade, wallFrame } from './buildings.js';
 import { Skin, kitMaterial } from './lm_kit.js';
 import { sign } from './lm_weisman.js';
@@ -61,10 +62,12 @@ function drawM(c, x, y, w, h, fill, line, t) {
 }
 function canvasTexture(w, h, draw) {
   const canvas = document.createElement('canvas');
-  canvas.width = w; canvas.height = h;
-  draw(canvas.getContext('2d'));
+  const k = quality.detail < 1 ? 0.5 : 1, c = canvas.getContext('2d');
+  canvas.width = w * k; canvas.height = h * k;
+  c.scale(k, k); draw(c);
   const t = new THREE.CanvasTexture(canvas);
   t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+  t.onUpdate = () => { canvas.width = canvas.height = 1; }; // the graphics card has it now
   return t;
 }
 /** Text stretched to fill a box, as painted across seats and end zones. */
@@ -172,7 +175,9 @@ export function stadium(batch, b, ctx, group) {
   for (let i = 0; i <= 12; i++) west.push({ at: ((q) => (d) => { const r = R0 + d, e = cutAngle(X0, Z0, r, NCUT, -TAU), t = -Math.PI + (e + Math.PI) * q; return [X0 + Math.cos(t) * r, Z0 + Math.sin(t) * r]; })(i / 12), aisle: i === 6 });
   deck(END, west); strip(west, 0, FIELD - 0.4, 0, END.y0 + 0.9, 5); strip(west, 0, END.y0 + 0.9, 1, END.y0, 1); strip(west, 6.6, -1.75, 6.9, -2.6, 1);
   const seated = seatMaterial();
-  group.add(skin.mesh(seated), chairs.mesh(seated, { shadow: false })); // sheets this thin would only shade themselves
+  const seats = chairs.mesh(seated, { shadow: false }); // sheets this thin would only shade themselves
+  seats.userData.range = 420; // metres; beyond, or behind the outer wall, single seats cannot be made out
+  group.add(skin.mesh(seated), seats);
 
   // Field.
   const shape = new THREE.Shape(), fx = (x, z) => [x, -z];

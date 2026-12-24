@@ -1,6 +1,7 @@
 import * as THREE from './vendor/three.module.js';
 import { addDeck, buildingBase, groundAt } from './terrain.js';
 import { MAT, PATTERN, ROOM, createSolidMaterial, createWallMaterial, facadeFor, finishStyles, styleRow, uniforms } from './facades.js';
+import { quality } from './quality.js';
 import { LANDMARKS } from './landmarks.js';
 import { chapterHouse } from './houses.js';
 import { EXTRAS, SignSheet, balcony, dormer, rampFront, serviceWall, shopfronts } from './shopfronts.js';
@@ -9,10 +10,11 @@ import { EXTRAS, SignSheet, balcony, dormer, rampFront, serviceWall, shopfronts 
 // everything that projects (cornices, portals, steps, roofs, columns) is real geometry in a second,
 // textured material. Heights inside this file are relative to each building's own ground level.
 
-const CHUNK = 240;
+const CHUNK = 240, CELL = 80; // squares in which walls and roofs, and small details, are merged
 export const PARAPET = 0.8;
 const DETAIL_RANGE = 260; // metres at which doors, brackets and roof clutter appear when walking
 const DETAIL_SCALE = 2.2; // pixels per metre at which they appear on the map
+const DETAIL_SHADE = 100; // metres at which they cast shadows; farther off these are thinner than the shadow map can show
 
 export function setBuildingNight(v) { uniforms.uNight.value = v; }
 /** Daylight mirrored by the windows (0–1). Only used while the scene has no environment map. */
@@ -33,14 +35,18 @@ export const shade = (hex, f) => `#${rgb(hex).map((v) => Math.min(255, Math.roun
 // Aerial photo colours already include sunlight; darken them to act as surface colours.
 export const ROOF_ALBEDO = 0.78;
 
+let traced = null; // generators asked while a detail is recorded, with their state before the first question
 function seeded(id) {
   let h = 2166136261;
   for (const ch of id) h = Math.imul(h ^ ch.charCodeAt(0), 16777619);
-  return () => {
+  const next = () => {
+    if (traced && !traced.has(next)) traced.set(next, h);
     h = Math.imul(h ^ (h >>> 15), 2246822519);
     h = Math.imul(h ^ (h >>> 13), 3266489917);
     return ((h ^= h >>> 16) >>> 0) / 4294967296;
   };
+  next.rewind = (state) => { h = state; };
+  return next;
 }
 
 // --------------------------------------------------------------------------- geometry batches
@@ -57,113 +63,208 @@ class Grow {
   push(...values) { const at = this.room(values.length); for (let i = 0; i < values.length; i++) this.data[at + i] = values[i]; }
   done() { return this.data.slice(0, this.length); }
 }
-const solidArrays = () => ({ position: new Grow(), normal: new Grow(Int8Array), aColor: new Grow(Uint8Array) }); // normals in groups of four, to stay aligned
+
+const NOTHING = new Uint8Array(0);
+/** Drop the copy in main memory once the graphics card has its own. */
+const upload = (attribute) => attribute.onUpload(function () { this.array = NOTHING; });
+
+/** Triangles of the solid material. Stored as whole numbers relative to their middle: 16 bytes a corner. */
+class Solid {
+  constructor() { this.p = new Grow(); this.n = new Grow(Int8Array); this.c = new Grow(Uint8Array); this.index = new Grow(Uint32Array); }
+
+  corners(count) { this.p.room(count * 3); this.n.room(count * 4); this.c.room(count * 4); return this.p.length / 3 - count; }
+
+  mesh(material) {
+    const count = this.p.length / 3, P = this.p.data, lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    if (!this.index.length) return null;
+    for (let i = 0; i < count * 3; i += 3) for (let k = 0; k < 3; k++) { const v = P[i + k]; if (v < lo[k]) lo[k] = v; if (v > hi[k]) hi[k] = v; }
+    const mid = lo.map((v, k) => (v + hi[k]) / 2), half = lo.map((v, k) => (hi[k] - v) / 2), size = Math.max(...half, 0.01);
+    const q = new Int16Array(count * 4), f = 32767 / size;
+    for (let i = 0, j = 0; j < q.length; i += 3, j += 4) { q[j] = Math.round((P[i] - mid[0]) * f); q[j + 1] = Math.round((P[i + 1] - mid[1]) * f); q[j + 2] = Math.round((P[i + 2] - mid[2]) * f); }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(q, 4, true)); // kept: obstacles.js casts rays at it
+    g.setAttribute('normal', upload(new THREE.BufferAttribute(this.n.done(), 4, true)));
+    g.setAttribute('aColor', upload(new THREE.BufferAttribute(this.c.done(), 4, true)));
+    const index = this.index.data.subarray(0, this.index.length);
+    g.setIndex(new THREE.BufferAttribute(count < 65536 ? new Uint16Array(index) : index.slice(), 1));
+    g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), Math.hypot(...half) / size);
+    const mesh = new THREE.Mesh(g, material);
+    mesh.position.set(...mid); mesh.scale.setScalar(size);
+    return still(mesh);
+  }
+}
+
+/** Nothing here ever moves. */
+function still(object) {
+  object.updateMatrix(); object.updateMatrixWorld(true);
+  object.matrixAutoUpdate = object.matrixWorldAutoUpdate = false;
+  return object;
+}
+
+const shaded = (mesh, cast = true) => Object.assign(mesh, { castShadow: cast, receiveShadow: true });
 
 class Batch {
-  constructor() {
+  constructor(details) {
+    this.details = details;
     this.y = 0; // ground level of the building being added
     this.wall = { position: new Grow(), normal: new Grow(Int8Array), aWall: new Grow(), aCell: new Grow(), aGround: new Grow(), aRow: new Grow(), index: new Grow(Uint32Array) };
-    this.coarse = solidArrays();
-    this.fine = solidArrays();
-    this.lace = solidArrays(); // railings: near only, no shadow
-    this.solid = this.coarse;
+    this.coarse = this.solid = new Solid(); this.rails = new Solid();
+    this.lace = null; // railings: near only, no shadow
+    this.seen = null; // extent of a detail while it is only being recorded
+    this.late = false; // a recorded detail is being drawn
   }
 
-  /** Send geometry to the part that is only drawn near the viewer. */
-  detail(draw) { this.solid = this.fine; draw(); this.solid = this.coarse; }
+  /**
+   * Geometry that is only drawn near the viewer. It is not made yet: the function runs once without
+   * drawing, for its decks, lettering and random numbers, and again when somebody comes near.
+   */
+  detail(draw) {
+    if (this.seen || this.late) { draw(); return; }
+    const box = this.seen = [Infinity, Infinity, -Infinity, -Infinity], states = traced = new Map();
+    draw();
+    this.seen = traced = null;
+    if (box[0] <= box[2]) this.details.push({ batch: this, draw, y: this.y, states, box });
+  }
+
+  /** Draw a recorded detail into `cell` ({ fine, lace }). */
+  replay({ draw, y, states }, cell) {
+    this.late = true; this.y = y; this.solid = cell.fine; this.lace = cell.lace;
+    for (const [rand, state] of states) rand.rewind(state);
+    draw();
+    this.late = false; this.solid = this.coarse; this.lace = null;
+  }
+
+  mark(p) { const s = this.seen; if (p[0] < s[0]) s[0] = p[0]; if (p[2] < s[1]) s[1] = p[2]; if (p[0] > s[2]) s[2] = p[0]; if (p[2] > s[3]) s[3] = p[2]; }
 
   /** Upright bars filling the quad abcd, seen from both sides. */
-  bars(a, b, c, d, hex, out) { const was = this.solid; this.solid = this.lace; this.quad(a, b, c, d, hex, MAT.bars, out); this.solid = was; }
+  bars(a, b, c, d, hex, out) { const was = this.solid; this.solid = this.lace ?? this.rails; this.quad(a, b, c, d, hex, MAT.bars, out); this.solid = was; }
 
   wallQuad(a, b, y0, y1, n, u0, u1, cell, ground, row, origin) {
-    if (y1 - y0 < 0.02) return;
+    if (y1 - y0 < 0.02 || this.late) return;
     const w = this.wall, base = w.position.length / 3;
-    for (const [p, y, u] of [[a, y0, u0], [b, y0, u1], [b, y1, u1], [a, y1, u0]]) {
-      w.position.push(p[0], y + this.y, p[1]);
-      w.normal.push(n[0] * 127, 0, n[1] * 127, 0);
-      w.aWall.push(u, y - origin);
-      w.aCell.push(...cell);
-      w.aGround.push(...ground);
-      w.aRow.push(row);
+    let i = w.position.room(12), j = w.normal.room(16), k = w.aWall.room(8), l = w.aCell.room(16), m = w.aRow.room(4);
+    w.aGround.room(16);
+    const P = w.position.data, N = w.normal.data, U = w.aWall.data, C = w.aCell.data, G = w.aGround.data, R = w.aRow.data, nx = n[0] * 127, nz = n[1] * 127;
+    for (let v = 0; v < 4; v++) {
+      const p = v === 0 || v === 3 ? a : b, y = v < 2 ? y0 : y1;
+      P[i++] = p[0]; P[i++] = y + this.y; P[i++] = p[1];
+      N[j] = nx; N[j + 2] = nz; j += 4;
+      U[k++] = v === 0 || v === 3 ? u0 : u1; U[k++] = y - origin;
+      for (let q = 0; q < 4; q++, l++) { C[l] = cell[q]; G[l] = ground[q]; }
+      R[m++] = row;
     }
     w.index.push(base, base + 2, base + 1, base, base + 3, base + 2);
   }
 
-  /** Triangle with an explicit normal; the winding follows the normal. */
-  face(a, b, c, n, hex, mat = MAT.smooth) {
-    const s = this.solid;
+  /** Corner of the solid material; `at` comes from corners(). */
+  corner(s, at, p, nx, ny, nz, col, mat) {
+    const P = s.p.data, N = s.n.data, C = s.c.data, i = at * 3, j = at * 4;
+    P[i] = p[0]; P[i + 1] = p[1] + this.y; P[i + 2] = p[2];
+    N[j] = Math.round(nx * 127); N[j + 1] = Math.round(ny * 127); N[j + 2] = Math.round(nz * 127);
+    C[j] = col[0]; C[j + 1] = col[1]; C[j + 2] = col[2]; C[j + 3] = mat;
+  }
+
+  /** Two triangles, a corner list and the normal that decides which way each one winds. */
+  wind(s, a, b, c, ia, ib, ic, nx, ny, nz) {
     const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
-    const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
-    const len = Math.hypot(nx, ny, nz);
-    if (len < 1e-7) return;
-    const m = n ?? [nx / len, ny / len, nz / len];
-    const back = nx * m[0] + ny * m[1] + nz * m[2] < 0, col = rgb(hex);
-    let i = s.position.room(9), j = s.normal.room(12), k = s.aColor.room(12);
-    const P = s.position.data, N = s.normal.data, C = s.aColor.data;
-    for (let v = 0; v < 3; v++) {
-      const p = v === 0 ? a : (v === 1) === back ? c : b;
-      P[i++] = p[0]; P[i++] = p[1] + this.y; P[i++] = p[2];
-      N[j] = Math.round(m[0] * 127); N[j + 1] = Math.round(m[1] * 127); N[j + 2] = Math.round(m[2] * 127); j += 4;
-      C[k++] = col[0]; C[k++] = col[1]; C[k++] = col[2]; C[k++] = mat;
-    }
+    const x = uy * vz - uz * vy, y = uz * vx - ux * vz, z = ux * vy - uy * vx;
+    if (x * x + y * y + z * z < 1e-14) return;
+    const back = x * nx + y * ny + z * nz < 0, i = s.index.room(3), I = s.index.data;
+    I[i] = ia; I[i + 1] = back ? ic : ib; I[i + 2] = back ? ib : ic;
   }
 
   /** Quad facing `out` (a rough direction; the true normal is computed from the corners). */
-  quad(a, b, c, d, hex, mat, out = [0, 1, 0]) {
+  quad(a, b, c, d, hex, mat, out = UP) {
+    if (this.seen) { this.mark(a); this.mark(c); return; }
     const ux = c[0] - a[0], uy = c[1] - a[1], uz = c[2] - a[2], vx = d[0] - b[0], vy = d[1] - b[1], vz = d[2] - b[2];
-    let n = [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx];
-    const len = Math.hypot(...n);
+    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    const len = Math.sqrt(nx * nx + ny * ny + nz * nz);
     if (len < 1e-7) return;
-    const k = (n[0] * out[0] + n[1] * out[1] + n[2] * out[2] < 0 ? -1 : 1) / len;
-    n = n.map((v) => v * k);
-    this.face(a, b, c, n, hex, mat);
-    this.face(a, c, d, n, hex, mat);
+    const k = (nx * out[0] + ny * out[1] + nz * out[2] < 0 ? -1 : 1) / len, s = this.solid, col = rgb(hex), at = s.corners(4);
+    nx *= k; ny *= k; nz *= k;
+    this.corner(s, at, a, nx, ny, nz, col, mat); this.corner(s, at + 1, b, nx, ny, nz, col, mat);
+    this.corner(s, at + 2, c, nx, ny, nz, col, mat); this.corner(s, at + 3, d, nx, ny, nz, col, mat);
+    this.wind(s, a, b, c, at, at + 1, at + 2, nx, ny, nz);
+    this.wind(s, a, c, d, at, at + 2, at + 3, nx, ny, nz);
   }
 
+  /** Triangle towards the normal n. */
+  face(a, b, c, n, hex, mat) { this.tri(a, b, c, hex, mat, n); }
+
   /** Roof triangle: always faces up. */
-  tri(a, b, c, hex, mat, out = [0, 1, 0]) {
+  tri(a, b, c, hex, mat, out = UP) {
+    if (this.seen) { this.mark(a); this.mark(b); this.mark(c); return; }
     const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
-    let n = [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx];
-    const len = Math.hypot(...n);
+    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    const len = Math.sqrt(nx * nx + ny * ny + nz * nz);
     if (len < 1e-7) return;
-    const k = (n[0] * out[0] + n[1] * out[1] + n[2] * out[2] < 0 ? -1 : 1) / len;
-    this.face(a, b, c, n.map((v) => v * k), hex, mat);
+    const k = (nx * out[0] + ny * out[1] + nz * out[2] < 0 ? -1 : 1) / len, s = this.solid, col = rgb(hex), at = s.corners(3);
+    nx *= k; ny *= k; nz *= k;
+    this.corner(s, at, a, nx, ny, nz, col, mat); this.corner(s, at + 1, b, nx, ny, nz, col, mat); this.corner(s, at + 2, c, nx, ny, nz, col, mat);
+    this.wind(s, a, b, c, at, at + 1, at + 2, nx, ny, nz);
   }
 
   /** Append any three.js geometry in a flat colour. */
   add(geometry, hex, mat = MAT.smooth) {
-    const g = geometry.index ? geometry.toNonIndexed() : geometry;
-    const s = this.solid, col = rgb(hex), p = g.attributes.position.array;
-    for (let i = 0; i < p.length; i += 3) s.position.push(p[i], p[i + 1] + this.y, p[i + 2]);
-    const q = g.attributes.normal.array;
-    for (let i = 0; i < q.length; i += 3) s.normal.push(Math.round(q[i] * 127), Math.round(q[i + 1] * 127), Math.round(q[i + 2] * 127), 0);
-    for (let i = 0; i < g.attributes.position.count; i++) s.aColor.push(...col, mat);
+    const p = geometry.attributes.position, count = p.count, P = p.array;
+    if (this.seen) { for (const i of [0, count >> 1, count - 1]) this.mark([P[i * 3], 0, P[i * 3 + 2]]); return; }
+    const s = this.solid, col = rgb(hex), N = geometry.attributes.normal.array, at = s.corners(count), I = geometry.index?.array, n = I ? I.length : count;
+    for (let i = 0; i < count; i++) this.corner(s, at + i, [P[i * 3], P[i * 3 + 1], P[i * 3 + 2]], N[i * 3], N[i * 3 + 1], N[i * 3 + 2], col, mat);
+    const o = s.index.room(n), D = s.index.data;
+    for (let i = 0; i < n; i++) D[o + i] = at + (I ? I[i] : i);
   }
 
   box(x, y, z, w, h, d, hex, ry = 0, mat = MAT.smooth) {
-    this.add(new THREE.BoxGeometry(w, h, d).rotateY(ry).translate(x, y + h / 2, z), hex, mat);
+    const c = Math.cos(ry), s = Math.sin(ry), p = (i, j, k) => [x + (i * w * c + k * d * s) / 2, y + j * h, z + (k * d * c - i * w * s) / 2];
+    if (this.seen) { this.mark(p(-1, 0, -1)); this.mark(p(1, 0, 1)); return; }
+    const A = p(-1, 0, -1), B = p(1, 0, -1), C = p(1, 0, 1), D = p(-1, 0, 1), E = p(-1, 1, -1), F = p(1, 1, -1), G = p(1, 1, 1), H = p(-1, 1, 1);
+    this.quad(D, C, G, H, hex, mat, [s, 0, c]); this.quad(A, B, F, E, hex, mat, [-s, 0, -c]);
+    this.quad(B, C, G, F, hex, mat, [c, 0, -s]); this.quad(A, D, H, E, hex, mat, [-c, 0, s]);
+    this.quad(E, F, G, H, hex, mat, UP); this.quad(A, B, C, D, hex, mat, [0, -1, 0]);
   }
 
-  cylinder(x, y, z, r0, r1, h, hex, sides = 12, mat = MAT.smooth) {
-    this.add(new THREE.CylinderGeometry(r1, r0, h, sides).translate(x, y + h / 2, z), hex, mat);
+  cylinder(x, y, z, r0, r1, h, hex, sides = 12, mat = MAT.smooth) { this.tube([x, y + h / 2, z], X, UP, Z, r0, r1, h, hex, sides, mat, true); }
+
+  /** Round bar about its middle along the axis u; v and w span its section. */
+  tube([x, y, z], v, u, w, r0, r1, h, hex, sides, mat, caps) {
+    if (this.seen) { this.mark([x - u[0] * h / 2, 0, z - u[2] * h / 2]); this.mark([x + u[0] * h / 2, 0, z + u[2] * h / 2]); return; }
+    const s = this.solid, col = rgb(hex), at = s.corners((sides + 1) * 2), tilt = (r0 - r1) / h, k = 1 / Math.sqrt(1 + tilt * tilt), rim = [[], []];
+    for (let i = 0; i <= sides; i++) {
+      const a = (i / sides) * Math.PI * 2, S = Math.sin(a), C = Math.cos(a), nx = v[0] * S + w[0] * C, ny = v[1] * S + w[1] * C, nz = v[2] * S + w[2] * C;
+      for (const [e, r, t] of [[0, r0, -h / 2], [1, r1, h / 2]]) {
+        const p = [x + nx * r + u[0] * t, y + ny * r + u[1] * t, z + nz * r + u[2] * t];
+        this.corner(s, at + i * 2 + e, p, (nx + u[0] * tilt) * k, (ny + u[1] * tilt) * k, (nz + u[2] * tilt) * k, col, mat);
+        if (caps && i < sides) rim[e].push(p);
+      }
+      if (i < sides) { const q = at + i * 2; s.index.push(q, q + 2, q + 1, q + 1, q + 2, q + 3); }
+    }
+    if (!caps) return;
+    for (const [e, r] of [[0, r0], [1, r1]]) {
+      if (r <= 0) continue;
+      const m = e ? 1 : -1, q = s.corners(sides);
+      rim[e].forEach((p, i) => this.corner(s, q + i, p, u[0] * m, u[1] * m, u[2] * m, col, mat));
+      for (let i = 1; i < sides - 1; i++) if (e) s.index.push(q, q + i, q + i + 1); else s.index.push(q, q + i + 1, q + i);
+    }
   }
 
   /** Box in a wall's own axes: t along the wall, o outward. The hidden back face is left out. */
   slab(f, t0, t1, y0, y1, o0, o1, hex, mat = MAT.smooth) {
     if (t1 - t0 < 0.002 || y1 - y0 < 0.002) return;
-    const p = (t, y, o) => f.at(t, y, o);
+    if (this.seen) { this.mark(f.at(t0, y0, o1)); this.mark(f.at(t1, y0, o1)); return; }
     const [tx, tz] = f.t, [nx, nz] = f.n;
-    this.quad(p(t0, y0, o1), p(t1, y0, o1), p(t1, y1, o1), p(t0, y1, o1), hex, mat, [nx, 0, nz]);
-    this.quad(p(t0, y1, o0), p(t1, y1, o0), p(t1, y1, o1), p(t0, y1, o1), hex, mat, [0, 1, 0]);
-    this.quad(p(t0, y0, o0), p(t1, y0, o0), p(t1, y0, o1), p(t0, y0, o1), hex, mat, [0, -1, 0]);
-    this.quad(p(t0, y0, o0), p(t0, y0, o1), p(t0, y1, o1), p(t0, y1, o0), hex, mat, [-tx, 0, -tz]);
-    this.quad(p(t1, y0, o0), p(t1, y0, o1), p(t1, y1, o1), p(t1, y1, o0), hex, mat, [tx, 0, tz]);
+    const A = f.at(t0, y0, o0), B = f.at(t1, y0, o0), C = f.at(t1, y1, o0), D = f.at(t0, y1, o0), E = f.at(t0, y0, o1), F = f.at(t1, y0, o1), G = f.at(t1, y1, o1), H = f.at(t0, y1, o1);
+    this.quad(E, F, G, H, hex, mat, [nx, 0, nz]);
+    this.quad(D, C, G, H, hex, mat, UP);
+    this.quad(A, B, F, E, hex, mat, [0, -1, 0]);
+    this.quad(A, E, H, D, hex, mat, [-tx, 0, -tz]);
+    this.quad(B, F, G, C, hex, mat, [tx, 0, tz]);
   }
 
   /** Extrude a flat outline of [t, y] points from o0 to o1 along the wall's outward axis. */
   extrude(f, outline, o0, o1, hex, mat = MAT.smooth) {
+    if (this.seen) { for (const [t, y] of outline) this.mark(f.at(t, y, o1)); return; }
     const v2 = outline.map(([t, y]) => new THREE.Vector2(t, y));
-    for (const tri of THREE.ShapeUtils.triangulateShape(v2, [])) {
+    for (const tri of outline.length === 3 ? [[0, 1, 2]] : THREE.ShapeUtils.triangulateShape(v2, [])) {
       this.tri(...tri.map((i) => f.at(outline[i][0], outline[i][1], o1)), hex, mat, [f.n[0], 0, f.n[1]]);
     }
     const cw = THREE.ShapeUtils.area(v2) < 0 ? -1 : 1;
@@ -195,27 +296,23 @@ class Batch {
   }
 
   build(group, mats) {
-    const meshes = [];
-    const make = (src, spec, mat, shadow = true) => {
-      if (!src.position.length) return null;
+    const w = this.wall;
+    if (w.position.length) {
       const g = new THREE.BufferGeometry();
-      for (const [name, size, normalized] of spec) g.setAttribute(name, new THREE.BufferAttribute(src[name].done(), size, normalized));
-      if (src.index) g.setIndex(new THREE.BufferAttribute(src.index.done(), 1));
-      const mesh = new THREE.Mesh(g, mat);
-      mesh.castShadow = shadow;
-      mesh.receiveShadow = true;
+      g.setAttribute('position', new THREE.BufferAttribute(w.position.done(), 3));
+      for (const [name, size] of [['normal', 4], ['aWall', 2], ['aCell', 4], ['aGround', 4], ['aRow', 1]]) g.setAttribute(name, upload(new THREE.BufferAttribute(w[name].done(), size, name === 'normal')));
+      g.setIndex(new THREE.BufferAttribute(w.position.length < 3 * 65536 ? new Uint16Array(w.index.done()) : w.index.done(), 1));
       g.computeBoundingSphere();
-      group.add(mesh);
-      meshes.push(mesh);
-      return mesh;
-    };
-    const base = [['position', 3, false], ['normal', 4, true]];
-    make(this.wall, [...base, ['aWall', 2, false], ['aCell', 4, false], ['aGround', 4, false], ['aRow', 1, false]], mats.wall);
-    const colour = ['aColor', 4, true];
-    make(this.coarse, [...base, colour], mats.solid);
-    return [make(this.fine, [...base, colour], mats.solid), make(this.lace, [...base, colour], mats.solid, false)].filter(Boolean);
+      group.add(shaded(still(new THREE.Mesh(g, mats.wall))));
+    }
+    const mesh = this.coarse.mesh(mats.solid);
+    if (mesh) group.add(shaded(mesh));
+    const rails = this.rails.mesh(mats.bars);
+    if (rails) group.add(shaded(rails, false));
+    this.wall = null; this.coarse = this.solid = null;
   }
 }
+const UP = [0, 1, 0], X = [1, 0, 0], Z = [0, 0, 1];
 
 /** Axes of a wall running from a to b with the outside on n's side. */
 export function wallFrame(a, b, n, y = 0) {
@@ -238,7 +335,15 @@ export function cleanRing(ring, clockwise) {
   return (area > 0) === clockwise ? pts : pts.reverse();
 }
 
+const extents = new WeakMap();
 function insideRing([x, z], ring) {
+  let e = extents.get(ring);
+  if (!e) {
+    e = [Infinity, Infinity, -Infinity, -Infinity];
+    for (const [px, pz] of ring) { if (px < e[0]) e[0] = px; if (pz < e[1]) e[1] = pz; if (px > e[2]) e[2] = px; if (pz > e[3]) e[3] = pz; }
+    extents.set(ring, e);
+  }
+  if (x < e[0] || z < e[1] || x > e[2] || z > e[3]) return false;
   let hit = false;
   for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
     const [xi, zi] = ring[i], [xj, zj] = ring[j];
@@ -373,7 +478,7 @@ export function addWall(batch, a, b, y0, y1, ctx, options = {}) {
   }
   if (y1 - from < 0.05) return;
   if (spec.shop && !street) { // backs and party walls: few windows, much ironmongery
-    const back = { ...ctx, spec: { ...spec, ground: 'plain', pattern: cls === 'p' || y1 < 7 ? 'plain' : 'back', bay: 5.2 } };
+    const back = { ...ctx, spec: variant(spec, cls === 'p' || y1 < 7 ? 'party' : 'back', () => ({ ground: 'plain', pattern: cls === 'p' || y1 < 7 ? 'plain' : 'back', bay: 5.2 })) };
     wallPiece(batch, a, b, from, y1, back, options);
     if (y0 < 0.1 && cls !== 'p') serviceWall(batch, ctx.signs, f, 0, y1, { ...ctx, rand }, { ghost: true });
     return;
@@ -410,6 +515,14 @@ export function addWall(batch, a, b, y0, y1, ctx, options = {}) {
       }
     }
   }
+}
+
+const altered = new WeakMap();
+/** A façade with some changes, made once per façade and `key`. */
+function variant(spec, key, make) {
+  let all = altered.get(spec);
+  if (!all) altered.set(spec, all = {});
+  return all[key] ??= { ...spec, ...make() };
 }
 
 /** Base course, ground storey, repeated storeys aligned to the ground. */
@@ -451,7 +564,7 @@ function wallPiece(batch, a, b, y0, y1, ctx, { mechanical = false, covered = fal
     }
   };
   if (mechanical) {
-    put(y0, y1, 'plain', { ...spec, wall: '#8b8d8b', mat: MAT.rib });
+    put(y0, y1, 'plain', variant(spec, 'plant', () => ({ wall: '#8b8d8b', mat: MAT.rib })));
     return;
   }
   const opening = PATTERN[spec.pattern] ?? PATTERN.plain;
@@ -466,7 +579,7 @@ function wallPiece(batch, a, b, y0, y1, ctx, { mechanical = false, covered = fal
     if (drop && bays) {
       put(low, foot, spec.low ?? (spec.ground && spec.ground !== 'curtain' ? spec.ground : spec.pattern), spec, bay);
     } else if (spec.plinth || low < 0) {
-      put(low, foot, 'plain', { ...spec, wall: spec.plinthColor ?? spec.trim, mat: spec.plinthMat ?? spec.trimMat ?? (spec.plinth > 0.9 ? MAT.ashlar : MAT.smooth) });
+      put(low, foot, 'plain', variant(spec, 'plinth', () => ({ wall: spec.plinthColor ?? spec.trim, mat: spec.plinthMat ?? spec.trimMat ?? (spec.plinth > 0.9 ? MAT.ashlar : MAT.smooth) })));
     }
     y = foot;
   }
@@ -788,12 +901,59 @@ function addSkirt(batch, k, ctx, tiers, levels) {
 
 export const STONE_STEP = '#a39b8b';
 
+const STREETS = new Map(); // mapped ways, by 16 m squares: [ax, az, bx, bz, half width]
+export function learnWays(roads) {
+  for (const r of roads) if (!r.bridge) for (let i = 1; i < r.points.length; i++) {
+    const [ax, az] = r.points[i - 1], [bx, bz] = r.points[i], half = r.category === 'path' ? 0.9 : r.category === 'service' ? 2 : 4;
+    for (let x = Math.floor((Math.min(ax, bx) - 4) / 16); x <= Math.floor((Math.max(ax, bx) + 4) / 16); x++) for (let z = Math.floor((Math.min(az, bz) - 4) / 16); z <= Math.floor((Math.max(az, bz) + 4) / 16); z++) {
+      const k = x * 10007 + z;
+      if (STREETS.has(k)) STREETS.get(k).push([ax, az, bx, bz, half]); else STREETS.set(k, [[ax, az, bx, bz, half]]);
+    }
+  }
+}
+/** Does a flight that leaves a front from o0 to o1 run along with, or out over, a way that passes by? The way to the door itself does not count. */
+const passed = (f, t, o0, o1) => {
+  for (let o = o0 + 0.2; o < o1; o += 0.3) {
+    const [x, , z] = f.at(t, 0, o);
+    for (const [ax, az, bx, bz, half] of STREETS.get(Math.floor(x / 16) * 10007 + Math.floor(z / 16)) ?? []) {
+      const L = Math.hypot(bx - ax, bz - az);
+      if (L < 3 || Math.abs((bx - ax) * f.n[0] + (bz - az) * f.n[1]) / L > 0.5) continue;
+      const k = Math.max(0, Math.min(1, ((x - ax) * (bx - ax) + (z - az) * (bz - az)) / (L * L)));
+      if (Math.hypot(ax + (bx - ax) * k - x, az + (bz - az) * k - z) < half) return true;
+    }
+  }
+  return false;
+};
+/** The same steps where a walk passes close by the door: they come down along the wall instead. */
+function sideSteps(batch, f, t, w, y, o0, landing, stone, rails) {
+  const deep = Math.min(1.25, Math.max(landing, 1.05)), end0 = t + w / 2, end1 = t - w / 2, right = f.L - end0 >= end1, from = right ? end0 : end1, way = right ? 1 : -1;
+  const earth = (s) => { const p = f.at(from + way * s, 0, o0 + deep / 2); return groundAt(p[0], p[2]) - batch.y; };
+  let rise = y - earth(1.5);
+  rise = Math.max(0.16, y - earth(Math.round(rise / 0.16) * 0.3));
+  const n = Math.max(1, Math.round(rise / 0.16)), tread = 0.3, h = rise / n, foot = y - rise - 0.8;
+  const block = (a, b, y1) => batch.slab(f, Math.min(a, b), Math.max(a, b), foot, y1, o0, o0 + deep, stone, MAT.smooth);
+  block(end1, end0, y);
+  for (let i = 1; i < n; i++) block(from + way * (i - 1) * tread, from + way * i * tread, y - i * h);
+  const far = from + way * (n - 1) * tread;
+  if (rails && rise > 0.45) {
+    const o = o0 + deep - 0.08, A = f.at(right ? end1 : end0, y + 0.92, o), B = f.at(from, y + 0.92, o), C = f.at(far, y - rise + 0.92, o);
+    pipe(batch, A, B, 0.025, '#2b2b2b'); pipe(batch, B, C, 0.025, '#2b2b2b');
+    for (const [p, to] of [[A, y], [B, y], [C, y - rise]]) pipe(batch, p, [p[0], to - 0.05, p[2]], 0.022, '#2b2b2b');
+  }
+  if (rise > 0.35 && !batch.late) {
+    const corner = (tt, o) => { const p = f.at(tt, 0, o); return [p[0], p[2]]; }, base = batch.y, [ox, , oz] = f.at(from, 0, 0), a = right ? end1 : far, b = right ? far : end0;
+    addDeck({ name: 'steps', rings: [[corner(a, o0), corner(b, o0), corner(b, o0 + deep), corner(a, o0 + deep)]],
+      heightAt: (x, z) => base + y - h * Math.max(0, Math.ceil((((x - ox) * f.t[0] + (z - oz) * f.t[1]) * way) / tread)) });
+  }
+}
+
 /** Steps from a landing down to the ground, with cheek walls and rails. Returns nothing if level. */
 export function addSteps(batch, f, t, w, y, o0, landing, stone, { rails = true, cheeks = true } = {}) {
   const earth = (o) => { const p = f.at(t, 0, o); return groundAt(p[0], p[2]) - batch.y; };
   const rise = y - earth(o0 + landing);
   if (rise < 0.1) { batch.slab(f, t - w / 2, t + w / 2, y - 0.6, y, o0, o0 + landing, stone, MAT.smooth); return; }
   const n = Math.max(1, Math.round(rise / 0.16)), tread = 0.33, h = rise / n;
+  if (n > 2 && f.L > w + 1.5 && passed(f, t, o0 + landing, o0 + landing + (n - 1) * tread)) return sideSteps(batch, f, t, w, y, o0, landing, stone, rails);
   batch.slab(f, t - w / 2, t + w / 2, y - rise - 0.8, y, o0, o0 + landing, stone, MAT.smooth);
   for (let i = 1; i < n; i++) batch.slab(f, t - w / 2, t + w / 2, y - rise - 0.8, y - i * h, o0 + landing + (i - 1) * tread, o0 + landing + i * tread, stone, MAT.smooth);
   const end = o0 + landing + (n - 1) * tread;
@@ -811,7 +971,7 @@ export function addSteps(batch, f, t, w, y, o0, landing, stone, { rails = true, 
       for (const [p, foot] of [[A, y], [B, y - rise]]) pipe(batch, p, [p[0], foot - 0.05, p[2]], 0.022, '#2b2b2b');
     }
   }
-  if (rise > 0.35) {
+  if (rise > 0.35 && !batch.late) {
     const corner = (tt, o) => { const p = f.at(tt, 0, o); return [p[0], p[2]]; };
     const base = batch.y, [ox, , oz] = f.at(0, 0, 0), [nx, nz] = f.n;
     addDeck({
@@ -821,11 +981,14 @@ export function addSteps(batch, f, t, w, y, o0, landing, stone, { rails = true, 
   }
 }
 
+const swing = new THREE.Quaternion(), upright = new THREE.Vector3(0, 1, 0), along = new THREE.Vector3(), side = new THREE.Vector3();
 export function pipe(batch, a, b, r, hex, mat = MAT.paint, sides = 5) {
-  const A = new THREE.Vector3(...a), B = new THREE.Vector3(...b), len = A.distanceTo(B);
+  along.set(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+  const len = along.length();
   if (len < 0.01) return;
-  const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), B.clone().sub(A).normalize());
-  batch.add(new THREE.CylinderGeometry(r, r, len, sides, 1, true).applyQuaternion(q).translate((A.x + B.x) / 2, (A.y + B.y) / 2, (A.z + B.z) / 2), hex, mat);
+  swing.setFromUnitVectors(upright, along.divideScalar(len));
+  const v = side.set(1, 0, 0).applyQuaternion(swing).toArray(), w = side.set(0, 0, 1).applyQuaternion(swing).toArray();
+  batch.tube([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2], v, along.toArray(), w, r, r, len, hex, sides, mat, false);
 }
 
 /** Pair of doors with glazing: leaf colour, transom height, all inside w × h. */
@@ -991,31 +1154,6 @@ function addEntrances(batch, b, ctx) {
   }
 }
 
-/** Seating bowl sampled along rays; the aerial photograph supplies the seats and field. */
-function addBowl(batch, b, ctx, group) {
-  const { rays, bounds: [x0, z0, x1, z1], field: [fx, fz] } = b.bowl;
-  const pos = [], uv = [], base = batch.y;
-  const vert = ([x, z, y]) => { pos.push(x, y + base, z); uv.push((x - x0) / (x1 - x0), 1 - (z - z0) / (z1 - z0)); };
-  rays.forEach((ray, i) => {
-    const next = rays[(i + 1) % rays.length];
-    if (!ray || !next) return;
-    for (let k = 0; k < ray.length - 1; k++) {
-      for (const p of [ray[k], next[k], next[k + 1], ray[k], next[k + 1], ray[k + 1]]) vert(p);
-    }
-    vert([fx, fz, 0.6]); vert([next[0][0], next[0][1], 0.6]); vert([ray[0][0], ray[0][1], 0.6]);
-  });
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
-  g.computeVertexNormals();
-  const map = new THREE.TextureLoader().load('./textures/stadium.jpg');
-  map.colorSpace = THREE.SRGBColorSpace;
-  map.anisotropy = 4;
-  const mesh = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ map, color: 0xb8b8b8, roughness: 0.9, side: THREE.DoubleSide }));
-  mesh.castShadow = mesh.receiveShadow = true;
-  group.add(mesh);
-}
-
 // --------------------------------------------------------------------------- entry point
 
 function roofFallback(b) {
@@ -1023,20 +1161,145 @@ function roofFallback(b) {
   return b.style === 'parking_concrete' ? '#a5a29b' : '#96928b';
 }
 
-function pickMesh(b, y) {
-  const shape = new THREE.Shape(cleanRing(b.footprint, false).map(([x, z]) => new THREE.Vector2(x, -z)));
-  if (!b.bowl) shape.holes = (b.holes ?? []).map((h) => new THREE.Path(h.map(([x, z]) => new THREE.Vector2(x, -z))));
-  const low = Math.min(0, ...b.footprint.map(([x, z]) => groundAt(x, z) - y));
-  const parts = [[shape, low, b.bowl ? 14 : b.bodyHeight ?? b.height]];
-  for (const t of [...(b.tiers ?? []), ...(b.prisms ?? []).map((p) => ({ footprint: p.corners, height: (p.eave + p.peak) / 2, base: 1 }))]) {
-    parts.push([new THREE.Shape(t.footprint.map(([x, z]) => new THREE.Vector2(x, -z))), t.base, t.height]);
+const BACKS = { brick: MAT.brick, stone: MAT.ashlar, concrete: MAT.concrete, metal: MAT.metal };
+/** The storeys below the highest open ceiling, with the outer walls, what stands behind the open space, its ceiling, lights and columns. Returns where the solid building begins. */
+function openGround(batch, b, ctx) {
+  const { bands, spaces } = b.open, outline = [b.footprint, ...(b.holes ?? [])], { spec } = ctx;
+  const onOutline = (x, z) => outline.some((r) => r.some(([ax, az], i) => {
+    const [bx, bz] = r[(i + 1) % r.length], L = (bx - ax) ** 2 + (bz - az) ** 2 || 1, k = Math.max(0, Math.min(1, ((x - ax) * (bx - ax) + (z - az) * (bz - az)) / L));
+    return Math.hypot(ax + (bx - ax) * k - x, az + (bz - az) * k - z) < 0.14;
+  }));
+  const beside = (x, z) => spaces.reduce((best, s) => { // the open space a wall looks into
+    const d = Math.min(...s.ring.map(([ax, az], i) => { const [bx, bz] = s.ring[(i + 1) % s.ring.length], L = (bx - ax) ** 2 + (bz - az) ** 2 || 1, k = Math.max(0, Math.min(1, ((x - ax) * (bx - ax) + (z - az) * (bz - az)) / L)); return Math.hypot(ax + (bx - ax) * k - x, az + (bz - az) * k - z); }));
+    return !best || d < best.d ? { d, s } : best;
+  }, null).s;
+  for (const { from, to, parts } of bands) for (const part of parts) for (const [ri, raw] of part.entries()) {
+    const ring = cleanRing(raw, ri === 0);
+    ring.forEach((p, i) => {
+      const q = ring[(i + 1) % ring.length], L = Math.hypot(q[0] - p[0], q[1] - p[1]), n = [(q[1] - p[1]) / L, -(q[0] - p[0]) / L];
+      if (L < 0.05) return;
+      if (onOutline((p[0] + q[0]) / 2, (p[1] + q[1]) / 2)) { addWall(batch, p, q, from, to, ctx, { covered: true }); return; }
+      const s = beside((p[0] + q[0]) / 2, (p[1] + q[1]) / 2), f = wallFrame(p, q, n), kind = s.back ?? 'glass', y0 = from === 0 ? s.floor - 0.4 : from;
+      if (kind !== 'glass') { batch.slab(f, 0, L, y0, to, -0.2, 0, s.backColour ?? spec.wall, BACKS[kind] ?? spec.mat); return; }
+      const frame = s.backColour ?? '#3a3a3a', bays = Math.max(1, Math.round(L / 1.5)), sill = from === 0 ? s.floor + 0.25 : from;
+      if (sill > y0) batch.slab(f, 0, L, y0, sill, -0.2, 0.03, '#77736b', MAT.concrete);
+      batch.slab(f, 0, L, sill, to, -0.12, -0.04, '#53656c', MAT.glass);
+      batch.detail(() => {
+        for (let k = 0; k <= bays; k++) batch.slab(f, Math.max(0, (k * L) / bays - 0.035), Math.min(L, (k * L) / bays + 0.035), sill, to, -0.05, 0.05, frame, MAT.paint);
+        for (let y = sill; y < to; y += to - sill > 4 ? 1.6 : Math.max(1.2, to - sill - 1)) batch.slab(f, 0, L, y, y + 0.06, -0.05, 0.05, frame, MAT.paint);
+      });
+    });
   }
-  return parts.map(([s, y0, y1]) => {
-    const g = new THREE.ExtrudeGeometry(s, { depth: Math.max(1, y1 - y0), bevelEnabled: false }).rotateX(-Math.PI / 2).translate(0, y + y0, 0);
-    const m = new THREE.Mesh(g);
-    m.userData = { type: 'building', building: b };
-    return m;
-  });
+  for (const s of spaces) {
+    const r = s.ring, hex = s.columnColour ?? '#a39d92', xs = r.map((p) => p[0]), zs = r.map((p) => p[1]);
+    for (const t of THREE.ShapeUtils.triangulateShape(r.map(([x, z]) => new THREE.Vector2(x, z)), [])) batch.tri(...t.map((i) => [r[i][0], s.height, r[i][1]]), '#cfcabd', MAT.smooth, [0, -1, 0]);
+    batch.detail(() => { // lights in the ceiling
+      for (let x = Math.min(...xs) + 1.6; x < Math.max(...xs); x += 4.4) for (let z = Math.min(...zs) + 1.6; z < Math.max(...zs); z += 4.4) if (insideRing([x, z], r)) batch.cylinder(x, s.height - 0.05, z, 0.2, 0.2, 0.04, '#fff2d8', 12, MAT.lamp);
+    });
+    for (const [x, z, half, form] of s.columns) {
+      const g = groundAt(x, z) - batch.y - 0.3;
+      if (form === 'round') batch.cylinder(x, g, z, half, half, s.height - g, hex, 16, MAT.smooth);
+      else { const f = wallFrame([x - half, z + half], [x + half, z + half], [0, 1]); batch.slab(f, 0, half * 2, g, s.height, -half * 2, 0, hex, MAT.smooth); }
+    }
+  }
+  return bands.at(-1).to;
+}
+
+/** Simple solid for picking. Its shape is made when a ray first comes near it. */
+class Pick extends THREE.Mesh {
+  constructor(b, ring, holes, y0, y1) {
+    super(NO_SHAPE);
+    this.userData = { type: 'building', building: b };
+    this.shape = { ring, holes, y0, y1 };
+    this.box = new THREE.Box3();
+    for (const [x, z] of ring) this.box.expandByPoint(corner.set(x, y0, z));
+    this.box.max.y = Math.max(y1, y0 + 1);
+  }
+  raycast(ray, hits) {
+    if (!ray.ray.intersectsBox(this.box)) return;
+    if (this.geometry === NO_SHAPE) {
+      const { ring, holes, y0, y1 } = this.shape, path = (r) => r.map(([x, z]) => new THREE.Vector2(x, -z)), s = new THREE.Shape(path(ring));
+      s.holes = holes.map((h) => new THREE.Path(path(h)));
+      this.geometry = new THREE.ExtrudeGeometry(s, { depth: Math.max(1, y1 - y0), bevelEnabled: false }).rotateX(-Math.PI / 2).translate(0, y0, 0);
+    }
+    super.raycast(ray, hits);
+  }
+}
+const NO_SHAPE = new THREE.BufferGeometry(), corner = new THREE.Vector3();
+
+function pickMesh(b, y) {
+  const low = Math.min(0, ...b.footprint.map(([x, z]) => groundAt(x, z) - y));
+  const picks = [new Pick(b, cleanRing(b.footprint, false), b.bowl ? [] : b.holes ?? [], y + low, y + (b.bowl ? 14 : b.bodyHeight ?? b.height))];
+  for (const t of b.tiers ?? []) picks.push(new Pick(b, t.footprint, [], y + t.base, y + t.height));
+  for (const p of b.prisms ?? []) picks.push(new Pick(b, p.corners, [], y + 1, y + (p.eave + p.peak) / 2));
+  return picks;
+}
+
+/** Small details in squares of CELL metres: made when the viewer comes near, dropped when far behind. */
+class Details {
+  constructor(records, group, mats) {
+    this.group = group; this.mats = mats; this.cells = []; this.last = new THREE.Vector3(Infinity, 0, 0);
+    const cells = new Map();
+    for (const r of records) {
+      const [x0, z0, x1, z1] = r.box, key = `${Math.floor((x0 + x1) / 2 / CELL)}_${Math.floor((z0 + z1) / 2 / CELL)}`;
+      if (!cells.has(key)) { cells.set(key, { records: [], box: [...r.box], meshes: null, d: 0 }); this.cells.push(cells.get(key)); }
+      const c = cells.get(key);
+      c.records.push(r);
+      c.box = [Math.min(c.box[0], x0), Math.min(c.box[1], z0), Math.max(c.box[2], x1), Math.max(c.box[3], z1)];
+    }
+  }
+
+  make(cell) {
+    const to = { fine: new Solid(), lace: new Solid() };
+    for (const r of cell.records) r.batch.replay(r, to);
+    cell.meshes = [];
+    const fine = to.fine.mesh(this.mats.solid), lace = to.lace.mesh(this.mats.bars);
+    if (fine) cell.meshes.push(shaded(fine));
+    if (lace) { cell.meshes.push(shaded(lace, false)); lace.userData.lace = true; }
+    if (cell.meshes.length) this.group.add(...cell.meshes);
+  }
+
+  drop(cell) {
+    for (const m of cell.meshes) { this.group.remove(m); m.geometry.dispose(); }
+    cell.meshes = null;
+  }
+
+  /** Returns true when shadows have to be drawn again. */
+  update({ mode, eye, pxPerMetre, camera }) {
+    // Nothing to do until the viewer has moved or zoomed a little.
+    const key = `${mode}${quality.level}${Math.round(Math.log2(pxPerMetre) * 16)}`;
+    if (!this.busy && key === this.key && this.last.distanceTo(eye) < 2) return false;
+    this.key = key;
+    const walk = mode === 'walk', on = walk || pxPerMetre * quality.detail > DETAIL_SCALE;
+    const range = walk ? DETAIL_RANGE * quality.detail : 750 / pxPerMetre * Math.max(1, camera.right / camera.top || 1);
+    const shade = walk ? DETAIL_SHADE * Math.sqrt(quality.detail) : Infinity, jumped = this.last.distanceTo(eye) > 30;
+    this.last.copy(eye);
+    let changed = false;
+    const missing = [];
+    for (const c of this.cells) {
+      const [x0, z0, x1, z1] = c.box, d = c.d = Math.hypot(Math.max(x0 - eye.x, 0, eye.x - x1), Math.max(z0 - eye.z, 0, eye.z - z1)), show = on && d < range;
+      if (!c.meshes) { if (on && d < range + 40) missing.push(c); continue; }
+      if (d > range + 250 && d > 400) { this.drop(c); continue; }
+      for (const m of c.meshes) {
+        const cast = !m.userData.lace && d < shade;
+        if (show && (m.visible !== show || cast !== m.castShadow) && d < 95) changed = true;
+        m.visible = show; m.castShadow = cast;
+      }
+    }
+    let made = 0;
+    if (missing.length) { // nearest first, a few milliseconds a frame; more after a jump, when nothing is there yet
+      missing.sort((a, b) => a.d - b.d);
+      const end = performance.now() + (jumped ? 80 : 5);
+      for (const c of missing) {
+        this.make(c); made++;
+        for (const m of c.meshes) { m.visible = c.d < range; m.castShadow = !m.userData.lace && c.d < shade; }
+        changed ||= c.d < 95;
+        if (performance.now() > end) break;
+      }
+    }
+    this.busy = made < missing.length;
+    return changed;
+  }
 }
 
 /**
@@ -1048,15 +1311,16 @@ function pickMesh(b, y) {
 export function createBuildings(buildings) {
   const group = new THREE.Group();
   const picks = [];
-  const mats = { wall: createWallMaterial(), solid: createSolidMaterial() };
-  const chunks = new Map(), signs = new SignSheet();
+  const mats = { wall: createWallMaterial(), solid: createSolidMaterial(), bars: createSolidMaterial({ bars: true }) };
+  const flat = { wall: createWallMaterial({ coarse: true }), solid: createSolidMaterial({ coarse: true }) };
+  const chunks = new Map(), signs = group.userData.signs = new SignSheet(), details = [];
 
   for (const source of buildings) {
     let b = source;
     if (!b.footprint || b.footprint.length < 3 || b.minHeight > 0 || BUS_SHELTERS.has(b.id)) continue;
     if (b.partOf) { picks.push(...pickMesh(b, buildingBase(b.partOf))); continue; }
     const key = `${Math.floor(b.center[0] / CHUNK)}_${Math.floor(b.center[1] / CHUNK)}`;
-    if (!chunks.has(key)) chunks.set(key, new Batch());
+    if (!chunks.has(key)) chunks.set(key, new Batch(details));
     const batch = chunks.get(key);
     batch.y = buildingBase(b.id);
     if (OPEN_SHELTERS.has(b.id)) { addShelter(batch, b); picks.push(...pickMesh(b, batch.y)); continue; }
@@ -1083,12 +1347,12 @@ export function createBuildings(buildings) {
       landmark.replace(batch, b, ctx, group);
     } else if (chapterHouse(batch, b, ctx)) {
       spec.door = 'none';
-    } else if (b.bowl) {
-      addBowl(batch, b, ctx, group);
     } else {
       const pitched = b.prisms?.length && !tiers.length;
       const flat = pitched || b.area < 140 || body < 3;
-      addLevel(batch, { footprint: b.footprint, holes: b.holes, height: body, color: ctx.roof }, 0, tiers, ctx, { flat });
+      const whole = { footprint: b.footprint, holes: b.holes, height: body, color: ctx.roof };
+      const foot = b.open ? openGround(batch, b, ctx) : 0;
+      addLevel(batch, whole, foot, tiers, ctx, { flat });
       for (const t of tiers) {
         const mechanical = t.mechanical && !spec.faces;
         addLevel(batch, t, t.base - PARAPET, tiers.filter((o) => o.height > t.height), ctx, {
@@ -1105,23 +1369,26 @@ export function createBuildings(buildings) {
     picks.push(...pickMesh(source, batch.y));
   }
 
-  const near = [];
-  for (const batch of chunks.values()) {
-    near.push(...batch.build(group, mats));
-  }
+  for (const o of group.children) still(o); // landmark parts with materials of their own
+  for (const batch of chunks.values()) batch.build(group, mats);
   finishStyles();
   signs.build(group);
-
-  /** Returns true when something appeared or went, so shadows can be redrawn. */
-  const update = ({ mode, eye, pxPerMetre }) => {
-    let changed = false;
-    for (const mesh of near) {
-      const { center, radius } = mesh.geometry.boundingSphere, was = mesh.visible;
-      mesh.visible = mode === 'walk' ? Math.hypot(center.x - eye.x, center.z - eye.z) - radius < DETAIL_RANGE : pxPerMetre > DETAIL_SCALE;
-      changed ||= was !== mesh.visible;
+  still(group);
+  const near = new Details(details, group, mats), distant = group.children.filter((m) => m.userData.range);
+  const merged = group.children.filter((m) => m.material === mats.wall || m.material === mats.solid).map((m) => [m, m.material === mats.wall ? 'wall' : 'solid']);
+  // Both kinds have to be in the scene for app.js to compile them before they are needed.
+  for (const material of Object.values(flat)) { const m = still(new THREE.Mesh(merged[0][0].geometry, material)); m.visible = false; group.add(m); }
+  let far = false;
+  const update = (view) => {
+    const now = view.mode !== 'walk' && view.pxPerMetre < 2 / (0.4 + 0.6 * quality.detail);
+    if (now !== far) { far = now; for (const [m, kind] of merged) m.material = (far ? flat : mats)[kind]; }
+    for (const m of distant) {
+      const { center, radius } = m.geometry.boundingSphere;
+      m.visible = view.mode !== 'walk' || view.eye.distanceTo(center) - radius < m.userData.range * quality.detail;
     }
-    return changed;
+    return near.update(view);
   };
+
   return {
     group, picks, update,
     shopLights: signs.fronts,

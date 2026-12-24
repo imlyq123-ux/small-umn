@@ -24,13 +24,13 @@ function front(x0, z0, x1, z1, nx, nz) {
 }
 
 const shafts = new Map();
-/** Fluted shaft with entasis, one metre in radius and height. */
-function shaft(flutes = 20) {
+/** Shaft with entasis, one metre in radius and height: fluted, or (0) a plain core that fits inside. */
+function shaft(flutes) {
   if (shafts.has(flutes)) return shafts.get(flutes);
-  const sides = flutes * 3, rows = [[0, 1], [0.33, 0.985], [0.66, 0.93], [1, 0.84]], p = [], idx = [];
+  const sides = flutes * 3 || 16, rows = [[0, 1], [0.33, 0.985], [0.66, 0.93], [1, 0.84]], p = [], idx = [];
   for (const [y, r] of rows) {
     for (let i = 0; i < sides; i++) {
-      const a = (i / sides) * Math.PI * 2, k = r * (i % 3 ? 0.93 : 1);
+      const a = (i / sides) * Math.PI * 2, k = r * (flutes ? (i % 3 ? 0.93 : 1) : 0.925);
       p.push(Math.cos(a) * k, y, Math.sin(a) * k);
     }
   }
@@ -46,13 +46,18 @@ function shaft(flutes = 20) {
   return g;
 }
 
+const column = (batch, rx, h, x, y, z, hex) => {
+  batch.add(shaft(0).clone().scale(rx, h, rx).translate(x, y, z), hex);
+  batch.detail(() => batch.add(shaft(20).clone().scale(rx, h, rx).translate(x, y, z), hex));
+};
+
 /** Ionic column; f gives the way its capital faces. */
 function ionic(batch, f, t, o, y, h, r, hex = LIMESTONE) {
   const [x, , z] = f.at(t, 0, o), base = r * 0.75, cap = r * 0.85;
   batch.slab(f, t - r * 1.35, t + r * 1.35, y, y + base * 0.4, o - r * 1.35, o + r * 1.35, hex);
   batch.cylinder(x, y + base * 0.4, z, r * 1.3, r * 1.3, base * 0.28, hex, 24);
   batch.cylinder(x, y + base * 0.68, z, r * 1.14, r * 1.1, base * 0.32, hex, 24);
-  batch.add(shaft().clone().scale(r, h - base - cap, r).translate(x, y + base, z), hex);
+  column(batch, r, h - base - cap, x, y + base, z, hex);
   const top = y + h - cap, rt = r * 0.84;
   batch.cylinder(x, top, z, rt * 1.02, rt * 1.18, cap * 0.4, hex, 24);
   for (const k of [-1, 1]) { // volutes roll front to back
@@ -82,27 +87,8 @@ function entablature(batch, f, t0, t1, y, h, o, hex = LIMESTONE, back = -0.2) {
 }
 
 /** Cut or applied lettering on a wall. */
-function lettering(group, batch, f, t, y, o, width, lines, { color = '#6f6656', font = '600 100px Cinzel, "Cormorant Garamond", Georgia, serif', lead = 1.25, glow = 0 } = {}) {
-  const canvas = document.createElement('canvas'), c = canvas.getContext('2d');
-  canvas.width = 2048;
-  c.font = font;
-  const widest = Math.max(...lines.map((l) => c.measureText(l).width)), k = 2008 / widest;
-  canvas.height = Math.ceil(100 * lead * k * lines.length);
-  c.font = font;
-  c.setTransform(k, 0, 0, k, 1024, 0);
-  c.fillStyle = color; c.textAlign = 'center'; c.textBaseline = 'middle';
-  lines.forEach((l, i) => c.fillText(l, 0, 100 * lead * (i + 0.5)));
-  const map = new THREE.CanvasTexture(canvas);
-  map.colorSpace = THREE.SRGBColorSpace;
-  map.anisotropy = 8;
-  const w = width, h = (width * canvas.height) / canvas.width;
-  const mat = new THREE.MeshStandardMaterial({ map, transparent: true, roughness: 0.8, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, ...(glow ? { emissive: color, emissiveIntensity: glow } : {}) });
-  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
-  const p = f.at(t, y, o + 0.02);
-  mesh.position.set(p[0], p[1] + batch.y, p[2]);
-  mesh.rotation.y = Math.atan2(f.n[0], f.n[1]);
-  mesh.receiveShadow = true;
-  group.add(mesh);
+function lettering(group, batch, f, t, y, o, width, lines, { color = '#6f6656', font = '600 100px Cinzel, "Cormorant Garamond", Georgia, serif', lead = 1.25 } = {}) {
+  group.userData.signs.letters(f, t, y + batch.y, o + 0.02, width, lines, { color, font, lead, bleed: 2048 / 2008, roughness: 0.8 });
 }
 
 /** Lamp standard with a cluster of globes, as beside the mall's porticoes. */
@@ -122,35 +108,36 @@ function candelabrum(batch, x, y, z, h = 2.6) {
  * Giant-order portico on a mall hall: columns between two pilasters, entablature, attic and steps.
  * o is how far the columns stand from the wall (0.5 = engaged).
  */
-function portico(batch, ctx, f, { t, n, gap, y, h, r, o, attic = 1.6, doors = n - 1, ent = 2.2, pilasters = true }) {
+/** wall: how far the wall stands behind the outline (open_ground.json cuts the space); at: where the columns stand, if not evenly. */
+function portico(batch, ctx, f, { t, n, gap, y, h, r, o, attic = 1.6, doors = n - 1, ent = 2.2, pilasters = true, wall = 0, at }) {
   const half = ((n - 1) * gap) / 2, w = half + r * 1.6 + (pilasters ? gap * 0.55 : 0), stone = ctx.spec.trim;
   const top = y + h;
   // Stylobate, so that nothing floats where the ground is lower.
   const g = Math.min(...[-w, 0, w].map((k) => { const p = f.at(t + k, 0, o + 1); return groundAt(p[0], p[2]) - batch.y; }));
-  batch.slab(f, t - w, t + w, g - 0.6, y, 0, o + r * 1.5, stone, MAT.ashlar);
-  for (let i = 0; i < n; i++) ionic(batch, f, t - half + i * gap, o, y, h, r, stone);
+  batch.slab(f, t - w, t + w, g - 0.6, y, -wall, Math.max(0.1, o + r * 1.5), stone, MAT.ashlar);
+  for (let i = 0; i < n; i++) ionic(batch, f, at ? t + at[i] : t - half + i * gap, o, y, h, r, stone);
   if (pilasters) for (const k of [-1, 1]) {
     const c = t + k * (w - r * 0.9);
     batch.slab(f, c - r * 0.9, c + r * 0.9, y, top, -0.1, Math.max(0.3, o + r * 0.6), stone, MAT.ashlar);
     batch.slab(f, c - r * 1.1, c + r * 1.1, y, y + 0.5, -0.1, Math.max(0.4, o + r * 0.6) + 0.12, stone);
     batch.slab(f, c - r * 1.1, c + r * 1.1, top - 0.55, top, -0.1, Math.max(0.4, o + r * 0.6) + 0.12, stone);
   }
-  entablature(batch, f, t - w, t + w, top, ent, o + r * 0.95, stone);
+  entablature(batch, f, t - w, t + w, top, ent, Math.max(0.3, o + r * 0.95), stone, Math.min(-0.2, o - r));
   if (attic) {
-    batch.slab(f, t - w + 0.3, t + w - 0.3, top + ent, top + ent + attic, -0.6, o + r * 0.5, stone, MAT.ashlar);
-    batch.slab(f, t - w + 0.2, t + w - 0.2, top + ent + attic, top + ent + attic + 0.2, -0.7, o + r * 0.5 + 0.15, stone);
+    batch.slab(f, t - w + 0.3, t + w - 0.3, top + ent, top + ent + attic, -0.6, Math.max(0.1, o + r * 0.5), stone, MAT.ashlar);
+    batch.slab(f, t - w + 0.2, t + w - 0.2, top + ent + attic, top + ent + attic + 0.2, -0.7, Math.max(0.1, o + r * 0.5) + 0.15, stone);
   }
   batch.detail(() => {
     for (let i = 0; i < doors; i++) {
       const c = t + (i - (doors - 1) / 2) * gap;
-      for (const k of [-1, 1]) batch.slab(f, c + k * 1.12 - 0.14, c + k * 1.12 + 0.14, y, y + 3.5, 0, 0.16, stone);
-      batch.slab(f, c - 1.4, c + 1.4, y + 3.5, y + 3.85, 0, 0.26, stone);
-      doorLeaves(batch, f, c, y, 1.96, 3.5, 0.08, '#3d3026', { transom: 0.9, glazed: 0.6 });
+      for (const k of [-1, 1]) batch.slab(f, c + k * 1.12 - 0.14, c + k * 1.12 + 0.14, y, y + 3.5, -wall, 0.16 - wall, stone);
+      batch.slab(f, c - 1.4, c + 1.4, y + 3.5, y + 3.85, -wall, 0.26 - wall, stone);
+      doorLeaves(batch, f, c, y, 1.96, 3.5, 0.08 - wall, '#3d3026', { transom: 0.9, glazed: 0.6 });
     }
-    addSteps(batch, f, t, (doors + 0.3) * gap, y, o + r * 1.5 - 0.02, 0.6, STONE_STEP);
+    addSteps(batch, f, t, (doors + 0.3) * gap, y, Math.max(0.1, o + r * 1.5) - 0.02, 0.6, STONE_STEP);
   });
   for (const k of [-1, 1]) {
-    const p = f.at(t + k * ((doors + 0.3) * gap * 0.5 + 1.1), 0, o + r * 1.5 + 0.8);
+    const p = f.at(t + k * ((doors + 0.3) * gap * 0.5 + 1.1), 0, Math.max(0.1, o + r * 1.5) + 0.8);
     batch.detail(() => candelabrum(batch, p[0], groundAt(p[0], p[2]) - batch.y - 0.1, p[2]));
   }
 }
@@ -260,7 +247,7 @@ const LANDMARK_LIST = {
   'Johnston Hall': {
     spec: stoneFront(([x], a) => x > 0.9 && a[0] > -268),
     entrances: [[-276.4, -106.7, 1], [-330, -118.1, 2]],
-    add(batch, b, ctx) { portico(batch, ctx, front(-264.55, -125.4, -264.5, -110.6, 1, 0), { t: 7.4, n: 4, gap: 3.1, y: 1.5, h: 12.6, r: 0.58, o: 0.6, ent: 3, attic: 1.6 }); }
+    add(batch, b, ctx) { portico(batch, ctx, front(-264.55, -125.4, -264.5, -110.6, 1, 0), { t: 7.4, n: 4, gap: 3.1, y: 1.5, h: 11.1, r: 0.58, o: -0.9, wall: 2.5, pilasters: false, ent: 3, attic: 1.6 }); }
   },
   'Morrill Hall': {
     spec: stoneFront(([x], a) => x < -0.9 && a[0] < -184),
@@ -270,12 +257,12 @@ const LANDMARK_LIST = {
   'Vincent Hall': {
     spec: stoneFront(([x], a) => x < -0.9 && a[0] < -185),
     entrances: [[-175.4, 63.4, 1]],
-    add(batch, b, ctx) { portico(batch, ctx, front(-186.4, 23.5, -186.4, 40.6, -1, 0), { t: 8.55, n: 4, gap: 3.4, y: 1.4, h: 10.9, r: 0.58, o: 0.6, ent: 2.9, attic: 1.2 }); }
+    add(batch, b, ctx) { portico(batch, ctx, front(-186.4, 23.5, -186.4, 40.6, -1, 0), { t: 8.55, n: 6, gap: 3.1, at: [-7.5, -5.4, -1.9, 1.9, 5.4, 7.5], y: 1.4, h: 10.9, r: 0.58, o: -0.8, wall: 3, pilasters: false, doors: 3, ent: 2.9, attic: 1.2 }); }
   },
   'Tate Laboratory of Physics': {
     spec: stoneFront(([x], a) => x < -0.9 && a[0] < -186),
     add(batch, b, ctx) {
-      portico(batch, ctx, front(-186.9, -61.6, -186.7, -44.7, -1, 0), { t: 8.45, n: 4, gap: 3.4, y: 1.4, h: 11.8, r: 0.6, o: 0.6, ent: 3, attic: 1.2 });
+      portico(batch, ctx, front(-186.9, -61.6, -186.7, -44.7, -1, 0), { t: 8.45, n: 6, gap: 3.1, at: [-7.5, -5.4, -1.9, 1.9, 5.4, 7.5], y: 1.4, h: 11.2, r: 0.6, o: -0.8, wall: 3, pilasters: false, doors: 3, ent: 3, attic: 1.2 });
       // Copper observatory dome with its shutter.
       const [x, z] = [-174.5, -53.5], copper = '#6d9888';
       batch.cylinder(x, 15, z, 5.2, 5.2, 4.4, LIMESTONE, 28, MAT.ashlar);
@@ -387,26 +374,26 @@ const LANDMARK_LIST = {
     add(batch, b, ctx) { // Greek Doric portico on the north-east front
       const along = [0.735, 0.678], out = [0.678, -0.735], stone = ctx.spec.wall;
       const p0 = [-384.6, -359], f = front(p0[0], p0[1], p0[0] + along[0] * 24.4, p0[1] + along[1] * 24.4, ...out);
-      const g = groundAt(...[0, 2].map((i) => f.at(12, 0, 4)[i])) - batch.y, y = Math.max(1, g + 0.3), o = 2.4, H = 9.7;
-      batch.slab(f, -0.4, 24.8, g - 0.8, y, 0, o + 1.1, stone, MAT.ashlar);
+      const g = groundAt(...[0, 2].map((i) => f.at(12, 0, 4)[i])) - batch.y, y = g + 1.1, o = -1.5, H = g + 9; // the columns stand in the building's own outline (open_ground.json), the wall 2.8 m behind them
+      batch.slab(f, 0, 24.3, g - 0.8, y, -4.2, 0.1, stone, MAT.ashlar);
       for (let i = 0; i < 8; i++) {
         const [x, , z] = f.at(1.4 + i * 3.08, 0, o);
-        batch.add(shaft(20).clone().scale(0.72, H - y - 0.5, 0.72).translate(x, y, z), stone);
+        column(batch, 0.72, H - y - 0.5, x, y, z, stone);
         batch.cylinder(x, H - 0.5, z, 0.62, 0.86, 0.26, stone, 20);
         batch.slab(f, 1.4 + i * 3.08 - 0.9, 1.4 + i * 3.08 + 0.9, H - 0.24, H, o - 0.9, o + 0.9, stone);
       }
-      batch.slab(f, -0.3, 24.7, H, H + 0.7, -1, o + 0.75, stone, MAT.ashlar);
-      batch.slab(f, -0.3, 24.7, H + 0.7, H + 1.5, -1, o + 0.7, stone, MAT.ashlar);
-      batch.detail(() => { for (let t = 0; t < 24.6; t += 1.02) batch.slab(f, t, t + 0.42, H + 0.78, H + 1.5, o + 0.6, o + 0.8, stone); });
-      batch.slab(f, -0.8, 25.2, H + 1.5, H + 1.75, -1, o + 1.25, stone);
-      batch.extrude(f, [[-0.3, H + 1.75], [24.7, H + 1.75], [12.2, H + 4.6]], -5, o + 0.55, stone, MAT.ashlar);
+      batch.slab(f, -0.3, 24.7, H, H + 0.7, o - 0.9, 0.12, stone, MAT.ashlar);
+      batch.slab(f, -0.3, 24.7, H + 0.7, H + 1.5, o - 0.9, 0.08, stone, MAT.ashlar);
+      batch.detail(() => { for (let t = 0; t < 24.6; t += 1.02) batch.slab(f, t, t + 0.42, H + 0.78, H + 1.5, 0, 0.18, stone); });
+      batch.slab(f, -0.8, 25.2, H + 1.5, H + 1.75, -1, 0.6, stone);
+      batch.extrude(f, [[-0.3, H + 1.75], [24.7, H + 1.75], [12.2, H + 4.6]], -5, 0, stone, MAT.ashlar);
       for (const k of [-1, 1]) {
         const e = 12.2 + k * 13;
-        batch.extrude(f, [[12.2, H + 4.95], [e, H + 2.05], [e, H + 1.75], [12.2, H + 4.62]], -5, o + 1.25, stone);
+        batch.extrude(f, [[12.2, H + 4.95], [e, H + 2.05], [e, H + 1.75], [12.2, H + 4.62]], -5, 0.6, stone);
       }
       batch.detail(() => {
-        for (const i of [2, 3, 4]) doorLeaves(batch, f, 1.4 + (i + 0.5) * 3.08, y, 2, 3.6, 0.1, '#3f2f22', { transom: 0.7 });
-        addSteps(batch, f, 12.2, 11, y, o + 1.1, 0.3, STONE_STEP);
+        for (const i of [2, 3, 4]) doorLeaves(batch, f, 1.4 + (i + 0.5) * 3.08, y, 2, 3.6, -4.2, '#3f2f22', { transom: 0.7 });
+        addSteps(batch, f, 12.2, 11, y, 0.1, 0.3, STONE_STEP);
       });
     }
   },

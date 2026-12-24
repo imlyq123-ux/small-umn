@@ -279,16 +279,5 @@ export function weisman(batch, b, ctx, group) {
 
 /** One line of letters on a wall. y is a scene height. */
 export function sign(group, f, t, y, o, width, text, color, { font = '600 100px "Cormorant Garamond", Georgia, serif', bold = false, metalness = 0 } = {}) {
-  const canvas = document.createElement('canvas'), c = canvas.getContext('2d'), face = bold ? '700 100px Inter, Arial, sans-serif' : font;
-  c.font = face;
-  const w = c.measureText(text).width, k = Math.min(3, 2040 / w);
-  canvas.width = Math.ceil(w * k) + 8; canvas.height = Math.ceil(120 * k);
-  c.font = face; c.setTransform(k, 0, 0, k, 4, 0); c.fillStyle = color; c.textBaseline = 'middle';
-  c.fillText(text, 0, 62);
-  const map = new THREE.CanvasTexture(canvas); map.colorSpace = THREE.SRGBColorSpace; map.anisotropy = 8;
-  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(width, (width * canvas.height) / canvas.width),
-    new THREE.MeshStandardMaterial({ map, transparent: true, roughness: 0.6, metalness, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
-  const p = f.at(t, y, o + 0.015);
-  mesh.position.set(...p); mesh.rotation.y = Math.atan2(f.n[0], f.n[1]); mesh.receiveShadow = true;
-  group.add(mesh);
+  group.userData.signs.letters(f, t, y, o + 0.015, width, [text], { color, font: bold ? '700 100px Inter, Arial, sans-serif' : font, lead: 1.2, middle: 62 / 120, bleed: 1.004, roughness: 0.6, metalness });
 }
