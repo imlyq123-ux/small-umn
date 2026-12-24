@@ -3,3 +3,7 @@ osm_raw.json
 __pycache__/
 *.pyc
 .DS_Store
+
+# LiDAR and aerial imagery cache (lidar_roofs.json is the committed result)
+lidar_cache/
+osm_cache/

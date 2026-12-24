@@ -1,8 +1,10 @@
 import json
 import math
+import os
 import re
 
-with open("/home/alan/d8/osm_raw.json") as f:
+ROOT = os.path.dirname(os.path.abspath(__file__))
+with open(ROOT + "/osm_raw.json") as f:
     raw = json.load(f)
 
 elements = raw["elements"]
@@ -470,6 +472,7 @@ def classify_building(tags, area, cx, cz):
         if m:
             levels = int(m.group(1))
 
+    levels_guessed = not levels
     if not levels:
         if btype == "dormitory":
             levels = 6
@@ -564,6 +567,7 @@ def classify_building(tags, area, cx, cz):
         "height": height,
         "minHeight": min_height,
         "levels": levels,
+        "levelsGuessed": levels_guessed,
         "style": style,
         "roof": roof,
         "district": district,
@@ -745,16 +749,18 @@ lidar_building_overrides = {
     },
     "way_23014165": {  # Walter Library
         "height": 27.8,
-        "bodyHeight": 16.0,
+        "bodyHeight": 15.6,
         "roofSections": [
             {"height": 19.0, "footprint": [[-330.2, -72], [-322.5, -72], [-322.5, -33.4], [-330.1, -33.4]]},
-            {"height": 22.6, "footprint": [[-322.2, -81.5], [-270.5, -82], [-270.2, -24.2], [-321.5, -24.2]],
-             "holes": [[[-300.5, -67.5], [-285.4, -67.5], [-285.4, -37.9], [-300.5, -37.9]]]},
             {"height": 18.7, "footprint": [[-299.2, -62.8], [-293.7, -62.8], [-293.7, -44.1], [-299.2, -44.1]]},
             {"height": 27.8, "base": 22.6, "footprint": [
                 [-308.7, -62.3], [-300.8, -62.3], [-300.8, -43.9], [-308.7, -43.9],
             ]},
         ],
+        # Cornice ledge, attic set back 3.6 m, then a tiled slope to a flat middle.
+        "skirt": {"footprint": [[-322.6, -84.3], [-267, -84.6], [-266.8, -22.3], [-322, -22]],
+                  "holes": [[[-300.5, -67.5], [-285.4, -67.5], [-285.4, -37.9], [-300.5, -37.9]]], "courts": False,
+                  "base": 15.6, "setback": 3.6, "ledge": 15.6, "eave": 19.3, "inset": 10, "top": 22.6, "color": "#6a5b52"},
     },
     "way_30056874": {  # Coffman Memorial Union
         "height": 30.9,
@@ -798,20 +804,94 @@ lidar_building_overrides = {
         "height": 22.8,
         "bodyHeight": 7.6,
         "roofSections": [
-            {"height": 22.8, "footprint": [
-                [-320.6, 3.5], [-267.2, 3.4], [-266.9, 62.4], [-320.6, 62.6],
-            ], "holes": [[
+            {"height": 15.8, "footprint": [[-266.4, 2.6], [-266.1, 63.2], [-321.3, 63.4], [-321.5, 2.8]], "holes": [[
                 [-306.8, 21.3], [-300, 21.3], [-300, 17.8], [-290.5, 17.8],
                 [-290.5, 21.3], [-284.8, 21.3], [-284.8, 43.5], [-290.5, 43.5],
                 [-290.5, 47.5], [-299.8, 47.5], [-299.8, 43.5], [-306.8, 43.5],
             ]]},
         ],
+        "skirt": {"footprint": [[-266.4, 2.6], [-266.1, 63.2], [-321.3, 63.4], [-321.5, 2.8]], "holes": [[
+                [-306.8, 21.3], [-300, 21.3], [-300, 17.8], [-290.5, 17.8],
+                [-290.5, 21.3], [-284.8, 21.3], [-284.8, 43.5], [-290.5, 43.5],
+                [-290.5, 47.5], [-299.8, 47.5], [-299.8, 43.5], [-306.8, 43.5],
+            ]],
+                  "courts": False, "base": 15.8, "setback": 3.3, "ledge": 15.8, "eave": 19.6, "inset": 9, "top": 22.6, "color": "#4d5352"},
     },
     "way_35091113": {"height": 29.0, "bodyHeight": 8.0},  # Weisman Art Museum
 }
+def ring_area(ring):
+    return abs(sum(ax * bz - bx * az for (ax, az), (bx, bz) in zip(ring, ring[1:] + ring[:1]))) / 2
+
+def folwell_roof():
+    """Steep tiled roof with a taller cross-gabled pavilion at each end (axis 29.5 degrees)."""
+    c, s = math.cos(math.radians(29.5)), math.sin(math.radians(29.5))
+    def rect(u0, v0, u1, v1):
+        return [[round(c * u - s * v, 2), round(s * u + c * v, 2)] for u, v in ((u0, v0), (u1, v0), (u1, v1), (u0, v1))]
+    return [
+        {"corners": rect(-356, -269, -290, -250.5), "kind": "gabled", "across": 0, "eave": 16.4, "peak": 22},
+        {"corners": rect(-370, -269, -354.5, -250.5), "kind": "gabled", "across": 1, "eave": 17, "peak": 23.3},
+        {"corners": rect(-292, -274.8, -278, -249.8), "kind": "gabled", "across": 1, "eave": 17, "peak": 23.6},
+    ]
+
+# Measured roofs for every other building (build_roofs.py). Hand-checked entries above win.
+with open(ROOT + "/lidar_roofs.json") as f:
+    lidar = json.load(f)
+
 for b in buildings_out:
-    if b["id"] in lidar_building_overrides:
-        b.update(lidar_building_overrides[b["id"]])
+    measured = lidar["roofs"].get(b["id"])
+    manual = lidar_building_overrides.get(b["id"])
+    if manual:
+        b.update({k: v for k, v in manual.items() if k != "roofSections"})
+        b["roofColor"] = measured and measured["roofColor"]
+        b["tiers"], b["prisms"] = [], []
+        for s in manual.get("roofSections", []):
+            b["tiers"].append({"height": s["height"], "base": s.get("base", b["bodyHeight"]),
+                               "footprint": s["footprint"], "holes": s.get("holes", [])})
+            if "ridge" in s:
+                b["prisms"].append({"corners": s["footprint"], "kind": "gabled",
+                                    "across": int(s.get("ridgeAcross", False) != (
+                                        math.dist(*s["footprint"][:2]) < math.dist(*s["footprint"][1:3]))),
+                                    "eave": s["height"], "peak": s["ridge"]})
+    elif measured:
+        b.pop("osmPitchedRoof", None)
+        b.update(measured)
+        if b["name"] == "Folwell Hall":
+            b.update(bodyHeight=16.4, height=23.6, tiers=[], prisms=folwell_roof())
+        elif b["name"] == "McNamara Alumni Center":
+            # Copper office block read off the point cloud; buildings.js adds the granite geode.
+            b["bodyHeight"] = 6.4
+            b["tiers"] = [
+                {"height": 17.8, "base": 6.4, "footprint": [
+                    [315.2, -23.4], [324.5, -41], [328.5, -38.8], [364.9, -103.6], [384.1, -92.6],
+                    [352, -40], [346, -26], [344, -7.4], [336.1, -11.8]]},
+                {"height": 25, "base": 6.4, "footprint": [[379, -90], [392, -82], [378, -55], [363, -62]]},
+                {"height": 21, "base": 6.4, "footprint": [
+                    [387.6, -98], [390.6, -102.7], [407, -93.4], [397.9, -78.4], [384, -86]]},
+            ]
+    elif b.pop("osmPitchedRoof", False):
+        b["prisms"] = [{"corners": b["footprint"], "kind": b["roof"], "across": int(
+            math.dist(*b["footprint"][:2]) < math.dist(*b["footprint"][1:3])),
+            "eave": b["bodyHeight"], "peak": b["height"]}]
+
+    b["measured"] = bool(manual or measured)
+    if b.pop("levelsGuessed") and b["measured"]:
+        eave = max([b["bodyHeight"], *(t["height"] for t in b["tiers"]), *(p["eave"] for p in b["prisms"])]) if "tiers" in b else b["height"]
+        b["levels"] = max(1, round(eave / (4.1 if b["bldgNum"] else 3.3)))
+    tiers = b.get("tiers", [])
+    if tiers:
+        # Largest visible deck sets the storey height; small low boxes on top are plant rooms.
+        exposed = [ring_area(t["footprint"]) - sum(ring_area(u["footprint"]) for u in tiers if u["base"] >= t["height"] - .05)
+                   for t in tiers]
+        tiers[exposed.index(max(exposed))]["main"] = 1
+        for t in tiers:
+            if (t["height"] - t["base"] < 6.5 and ring_area(t["footprint"]) < .2 * b["area"] and "main" not in t
+                    and not manual and b["style"] not in ("historic_knoll", "historic_castle", "residential_wood")
+                    and t["base"] > .6 * b["height"]):
+                t["mechanical"] = 1
+    for part in [b, *tiers, *b.get("prisms", [])]:
+        for key in ("color", "roofColor", "holes"):
+            if key in part and part[key] in (None, []) and part is not b:
+                del part[key]
 
 # Spatial index of ground-level buildings (minHeight == 0) to prevent roads/service/paths from colliding with buildings
 CELL_SZ = 50.0
@@ -1046,6 +1126,8 @@ for wid, w in ways.items():
                 "maxHalfWidth": round(max(1.2, min(default_max_half, min_clear - 0.35)), 2),
                 "points": s_pts
             }
+            if category != "path":
+                road["way"] = wid  # build_streets.py looks up surface and marking tags
             roads_out.append(road)
             oneway_tag = t.get("oneway", "yes" if t.get("junction") == "roundabout" else "")
             one_way = road_direction(oneway_tag)
@@ -1069,15 +1151,9 @@ for wid, w in ways.items():
                     traffic_roads.append(road)
 
 # Trees from OSM (filtered so no tree ever spawns inside a building)
-trees_out = []
-for e in elements:
-    if e["type"] == "node" and e.get("tags", {}).get("natural") == "tree":
-        x, z = latlon_to_xz(e["lat"], e["lon"])
-        if MIN_X <= x <= MAX_X and MIN_Z <= z <= MAX_Z:
-            if not point_inside_any_ground_building(x, z):
-                trees_out.append([x, z])
-
-print(f"OSM explicit tree nodes: {len(trees_out)}")
+# Tree tops measured from the LiDAR canopy: [x, z, height]. OSM only maps about a tenth of them.
+trees_out = lidar["trees"]
+print(f"LiDAR trees: {len(trees_out)}")
 
 import heapq
 from collections import defaultdict
@@ -1334,9 +1410,99 @@ for number, name, color, waypoints, return_waypoints in bus_routes:
 
 transit_routes.extend(build_traffic_routes())
 
-# Remove temporary spatial bounds before serializing.
+# Williamson Hall is underground. Only its entry pavilion and a long glazed wedge stand above the
+# plaza, so only those are solid; landmarks.js draws them and the sunken court between.
+hall = next(b for b in buildings_out if b["name"] == "Williamson Hall")
+aerial = lambda *pts: [[round(-215 + x / 8, 1), round(-360 + y / 8, 1)] for x, y in pts]
+hall.update(footprint=aerial((452, 187), (598, 150), (622, 141), (541, 284), (499, 264), (458, 338), (475, 403), (376, 573), (337, 470), (332, 412)),
+            height=3.7, bodyHeight=3.7, tiers=[], prisms=[], area=560.0, center=[-154.5, -323.0],
+            roofCenter=[-160.0, -318.0], roofRadius=6.0)
+buildings_out.append({**hall, "id": hall["id"] + "_1", "partOf": hall["id"], "height": 3.4, "bodyHeight": 2.5,
+                      "footprint": aerial((195, 105), (163, 183), (206, 424), (290, 462)), "area": 310.0,
+                      "center": [-188.0, -325.0], "roofCenter": [-188.0, -325.0], "roofRadius": 4.0})
+
+# Doors: [x, z, kind] with kind 0 main, 1 other, 2 service. OpenStreetMap maps about 300; every other
+# building gets one on the wall that best faces a street or path.
+def outer_edges(b):
+    ring = b["footprint"]
+    ccw = sum(ring[i - 1][0] * ring[i][1] - ring[i][0] * ring[i - 1][1] for i in range(len(ring))) > 0
+    for i, q in enumerate(ring):
+        p = ring[i - 1]
+        length = math.hypot(q[0] - p[0], q[1] - p[1])
+        if length > .5:
+            n = ((q[1] - p[1]) / length, -(q[0] - p[0]) / length)
+            yield p, q, length, n if ccw else (-n[0], -n[1])
+
+
+def add_entrances():
+    with open(ROOT + "/osm_cache/furn.json") as f:
+        nodes = [e for e in json.load(f)["elements"] if "entrance" in e.get("tags", {})]
+    solid = [b for b in buildings_out if not b["minHeight"] and "partOf" not in b]
+    for e in nodes:
+        x, z = (round(v, 2) for v in latlon_to_xz(e["lat"], e["lon"]))
+        best = None
+        for b in solid:
+            if abs(b["center"][0] - x) > 200 or abs(b["center"][1] - z) > 200:
+                continue
+            for p, q, length, n in outer_edges(b):
+                t = min(1, max(0, ((x - p[0]) * (q[0] - p[0]) + (z - p[1]) * (q[1] - p[1])) / length ** 2))
+                d = math.hypot(p[0] + (q[0] - p[0]) * t - x, p[1] + (q[1] - p[1]) * t - z)
+                if d < 5 and (best is None or d < best[0]):
+                    best = d, b
+        if best:
+            tag = e["tags"]["entrance"]
+            best[1].setdefault("entrances", []).append(
+                [x, z, 0 if tag == "main" else 2 if tag in ("service", "emergency", "exit", "staircase") else 1])
+    lanes = defaultdict(list)
+    for r in roads_out:
+        walk = r["category"] in ("path", "footway", "pedestrian", "steps", "service")
+        pts = r["points"]
+        for a, c in zip(pts, pts[1:]):
+            n = max(1, int(math.hypot(c[0] - a[0], c[1] - a[1]) / 4))
+            for i in range(n + 1):
+                x, z = a[0] + (c[0] - a[0]) * i / n, a[1] + (c[1] - a[1]) * i / n
+                lanes[int(x // 30), int(z // 30)].append((x, z, walk))
+    for b in solid:
+        have = b.setdefault("entrances", [])
+        if have:
+            if all(h[2] for h in have) and any(h[2] == 1 for h in have):
+                next(h for h in have if h[2] == 1)[2] = 0
+            continue
+        house = b["style"] == "residential_wood" or b["area"] < 330
+        options = []
+        for p, q, length, n in outer_edges(b):
+            if length < 2.4:
+                continue
+            mx, mz = (p[0] + q[0]) / 2, (p[1] + q[1]) / 2
+            best = 1e9
+            for i in range(int(mx // 30) - 1, int(mx // 30) + 2):
+                for j in range(int(mz // 30) - 1, int(mz // 30) + 2):
+                    for x, z, walk in lanes[i, j]:
+                        dx, dz = x - mx, z - mz
+                        d = math.hypot(dx, dz)
+                        if d > .5 and (dx * n[0] + dz * n[1]) / d > .5:
+                            best = min(best, d + (18 if walk and house else 0) - min(length, 14) * .6)
+            if best < 1e9:
+                options.append((best, round(mx, 2), round(mz, 2), n))
+        options.sort()
+        for best, x, z, n in options:
+            if not have or (len(have) < 2 and b["area"] > 1500 and n[0] * first[0] + n[1] * first[1] < .3):
+                if not have:
+                    first = n
+                have.append([x, z, 1 if have else 0])
+
+
+add_entrances()
+
+# Street walls and the shops on them.
+from build_shops import add_fronts
+
+add_fronts(buildings_out, roads_out)
+
+# Remove what only this script needs.
 for b in buildings_out:
-    b.pop("_bbox", None)
+    for key in ("_bbox", "roofCenter", "roofRadius"):
+        b.pop(key, None)
 
 output_data = {
     "meta": {
@@ -1353,8 +1519,11 @@ output_data = {
     "transitRoutes": transit_routes
 }
 
-with open("/home/alan/d8/campus_data.json", "w") as f:
+from build_open import open_ground
+from clear_ways import open_keller
+open_keller(output_data)
+open_ground(output_data)
+with open(ROOT + "/campus_data.json", "w") as f:
     json.dump(output_data, f, separators=(",", ":"))
 
-import os
-print(f"Saved /home/alan/d8/campus_data.json ({os.path.getsize('/home/alan/d8/campus_data.json') / 1024:.1f} KB)")
+print(f"Saved campus_data.json ({os.path.getsize(ROOT + '/campus_data.json') / 1024:.1f} KB)")
